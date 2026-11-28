@@ -1166,7 +1166,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
                 </div>
               ) : (
                 <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
-                  Paste your notes, upload a document (.pdf, .docx, .pptx, image up to 100 MB), or select a library item on the left, then click Summarize Notes.
+                  Paste your notes, upload a document (.pdf, .doc/.docx, .ppt/.pptx, image up to 100 MB), or select a library item on the left, then click Summarize Notes.
                 </div>
               )}
             </>

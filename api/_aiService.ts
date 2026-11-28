@@ -1,5 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import JSZip from 'jszip';
+import { extractLegacyOfficeDocument, extractOoxmlText, extractSvgText } from './_officeExtract.js';
 
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
@@ -338,71 +338,44 @@ async function generateWithRetryAndFallback(
   throw lastError;
 }
 
-function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_m, code) => String.fromCharCode(Number(code)));
-}
+const GEMINI_NATIVE_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
 
-async function extractOfficeText(base64Data: string, kind: 'docx' | 'pptx'): Promise<string> {
-  const buffer = Buffer.from(base64Data, 'base64');
-  const zip = await JSZip.loadAsync(buffer);
-
-  if (kind === 'docx') {
-    const docXml = await zip.file('word/document.xml')?.async('string');
-    if (!docXml) return '';
-    const withBreaks = docXml
-      .replace(/<\/w:p>/g, '\n')
-      .replace(/<w:br\b[^>]*\/>/g, '\n')
-      .replace(/<w:tab\b[^>]*\/>/g, '\t')
-      .replace(/<[^>]+>/g, '');
-    return decodeXmlEntities(withBreaks)
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
-  }
-
-  const slideFiles = Object.keys(zip.files)
-    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
-    .sort((a, b) => {
-      const numA = Number(a.match(/slide(\d+)\.xml/i)?.[1] || 0);
-      const numB = Number(b.match(/slide(\d+)\.xml/i)?.[1] || 0);
-      return numA - numB;
-    });
-
-  const slideTexts: string[] = [];
-  for (const slidePath of slideFiles) {
-    const xml = await zip.file(slidePath)?.async('string');
-    if (!xml) continue;
-    const matches = Array.from(xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g)).map((m) =>
-      decodeXmlEntities(m[1])
-    );
-    const cleaned = matches.join(' ').replace(/\s+/g, ' ').trim();
-    if (cleaned) {
-      const slideNum = slidePath.match(/slide(\d+)\.xml/i)?.[1] || '';
-      slideTexts.push(`[Slide ${slideNum}]\n${cleaned}`);
-    }
-  }
-
-  return slideTexts.join('\n\n').trim();
+function normalizeMime(mime: string): string {
+  const lower = mime.trim().toLowerCase();
+  if (lower === 'image/jpg' || lower === 'image/pjpeg') return 'image/jpeg';
+  return lower;
 }
 
 function inferMimeType(rawMime: string, fallbackMime?: string, fileName?: string): string {
   const lowerName = (fileName || '').toLowerCase();
-  if (rawMime && rawMime !== 'application/octet-stream') {
-    return rawMime;
+  const cleanRaw = normalizeMime(rawMime || '');
+  const cleanFallback = normalizeMime(fallbackMime || '');
+
+  if (cleanRaw && cleanRaw !== 'application/octet-stream' && cleanRaw !== 'binary/octet-stream') {
+    return cleanRaw;
   }
-  if (fallbackMime && fallbackMime !== 'application/octet-stream') {
-    return fallbackMime;
+  if (cleanFallback && cleanFallback !== 'application/octet-stream' && cleanFallback !== 'binary/octet-stream') {
+    return cleanFallback;
   }
   if (lowerName.endsWith('.pdf')) return 'application/pdf';
   if (lowerName.endsWith('.png')) return 'image/png';
-  if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) return 'image/jpeg';
+  if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg') || lowerName.endsWith('.jfif')) {
+    return 'image/jpeg';
+  }
   if (lowerName.endsWith('.webp')) return 'image/webp';
   if (lowerName.endsWith('.gif')) return 'image/gif';
+  if (lowerName.endsWith('.heic')) return 'image/heic';
+  if (lowerName.endsWith('.heif')) return 'image/heif';
+  if (lowerName.endsWith('.avif')) return 'image/avif';
+  if (lowerName.endsWith('.bmp')) return 'image/bmp';
+  if (lowerName.endsWith('.tif') || lowerName.endsWith('.tiff')) return 'image/tiff';
+  if (lowerName.endsWith('.svg')) return 'image/svg+xml';
   if (lowerName.endsWith('.docx')) {
     return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   }
@@ -411,10 +384,11 @@ function inferMimeType(rawMime: string, fallbackMime?: string, fileName?: string
   }
   if (lowerName.endsWith('.doc')) return 'application/msword';
   if (lowerName.endsWith('.ppt')) return 'application/vnd.ms-powerpoint';
+  if (lowerName.endsWith('.rtf')) return 'application/rtf';
   if (/\.(txt|md|markdown|csv|json|tex|py|ts|tsx|js|java|c|cpp|sql)$/i.test(lowerName)) {
     return 'text/plain';
   }
-  return rawMime || 'application/octet-stream';
+  return cleanRaw || 'application/octet-stream';
 }
 
 function stripSyntheticPlaceholder(text: string): string {
@@ -427,9 +401,52 @@ function stripSyntheticPlaceholder(text: string): string {
 
 interface PreparedMaterial {
   textContent: string;
-  mediaPart: GeminiContentPart | null;
+  mediaParts: GeminiContentPart[];
   uploadedFileName?: string;
   unsupportedReason?: string;
+}
+
+async function buildMediaPartForBinary(
+  ai: GoogleGenAI,
+  data: string,
+  mimeType: string,
+  fileName?: string
+): Promise<{ mediaPart: GeminiContentPart; uploadedFileName?: string }> {
+  if (data.length > INLINE_BINARY_CHAR_LIMIT) {
+    const buffer = Buffer.from(data, 'base64');
+    const blob = new Blob([new Uint8Array(buffer)], { type: mimeType });
+    let uploaded = await ai.files.upload({
+      file: blob,
+      config: {
+        mimeType,
+        displayName: (fileName || 'study_material').slice(0, 120),
+      },
+    });
+    const uploadedFileName = uploaded.name;
+
+    for (let wait = 0; wait < 15 && uploaded.state === 'PROCESSING'; wait++) {
+      await sleep(1000);
+      if (!uploaded.name) break;
+      uploaded = await ai.files.get({ name: uploaded.name });
+    }
+
+    if (uploaded.state === 'FAILED' || !uploaded.uri) {
+      throw new Error('Uploaded file could not be processed by Gemini.');
+    }
+    return {
+      uploadedFileName,
+      mediaPart: {
+        fileData: {
+          fileUri: uploaded.uri,
+          mimeType: uploaded.mimeType || mimeType,
+        },
+      },
+    };
+  }
+
+  return {
+    mediaPart: { inlineData: { mimeType, data } },
+  };
 }
 
 async function prepareMaterialInput(
@@ -443,7 +460,7 @@ async function prepareMaterialInput(
 ): Promise<PreparedMaterial> {
   const userText = stripSyntheticPlaceholder(input.contentText || '');
   let extractedFromFile = '';
-  let mediaPart: GeminiContentPart | null = null;
+  const mediaParts: GeminiContentPart[] = [];
   let uploadedFileName: string | undefined;
 
   if (input.fileDataUrl && typeof input.fileDataUrl === 'string') {
@@ -457,80 +474,140 @@ async function prepareMaterialInput(
         mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
         lowerName.endsWith('.docx')
       ) {
-        extractedFromFile = await extractOfficeText(data, 'docx');
-        if (!extractedFromFile && !userText) {
+        const buffer = Buffer.from(data, 'base64');
+        try {
+          const ooxml = await extractOoxmlText(buffer, 'docx');
+          extractedFromFile = ooxml.text;
+          if (!extractedFromFile && ooxml.embeddedImages?.length) {
+            for (const img of ooxml.embeddedImages) {
+              mediaParts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
+            }
+          }
+        } catch {
+          const legacy = await extractLegacyOfficeDocument(buffer, 'doc');
+          if (legacy.detectedMimeType === 'application/pdf') {
+            const uploaded = await buildMediaPartForBinary(ai, data, 'application/pdf', input.fileName);
+            mediaParts.push(uploaded.mediaPart);
+            uploadedFileName = uploaded.uploadedFileName;
+          } else {
+            extractedFromFile = legacy.text;
+          }
+        }
+        if (!extractedFromFile && mediaParts.length === 0 && !userText) {
           return {
             textContent: '',
-            mediaPart: null,
-            unsupportedReason: 'Could not extract readable text from this .docx document.',
+            mediaParts: [],
+            unsupportedReason: 'Could not extract readable text or images from this .docx document.',
           };
         }
       } else if (
         mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
         lowerName.endsWith('.pptx')
       ) {
-        extractedFromFile = await extractOfficeText(data, 'pptx');
-        if (!extractedFromFile && !userText) {
+        const buffer = Buffer.from(data, 'base64');
+        try {
+          const ooxml = await extractOoxmlText(buffer, 'pptx');
+          extractedFromFile = ooxml.text;
+          if (!extractedFromFile && ooxml.embeddedImages?.length) {
+            for (const img of ooxml.embeddedImages) {
+              mediaParts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
+            }
+          }
+        } catch {
+          const legacy = await extractLegacyOfficeDocument(buffer, 'ppt');
+          if (legacy.detectedMimeType === 'application/pdf') {
+            const uploaded = await buildMediaPartForBinary(ai, data, 'application/pdf', input.fileName);
+            mediaParts.push(uploaded.mediaPart);
+            uploadedFileName = uploaded.uploadedFileName;
+          } else {
+            extractedFromFile = legacy.text;
+          }
+        }
+        if (!extractedFromFile && mediaParts.length === 0 && !userText) {
           return {
             textContent: '',
-            mediaPart: null,
+            mediaParts: [],
             unsupportedReason:
-              'This .pptx deck appears to contain only images or empty slides. Export as PDF for AI analysis.',
+              'This .pptx deck appears to be empty or uses an unsupported embedded format. Export as PDF for AI analysis.',
           };
         }
       } else if (
         mimeType === 'application/msword' ||
         mimeType === 'application/vnd.ms-powerpoint' ||
+        mimeType === 'application/rtf' ||
+        mimeType === 'text/rtf' ||
         lowerName.endsWith('.doc') ||
-        lowerName.endsWith('.ppt')
+        lowerName.endsWith('.ppt') ||
+        lowerName.endsWith('.rtf')
       ) {
-        if (!userText) {
+        const buffer = Buffer.from(data, 'base64');
+        const hintKind: 'doc' | 'ppt' =
+          mimeType === 'application/vnd.ms-powerpoint' || lowerName.endsWith('.ppt') ? 'ppt' : 'doc';
+        const legacy = await extractLegacyOfficeDocument(buffer, hintKind);
+
+        if (legacy.detectedMimeType === 'application/pdf') {
+          const uploaded = await buildMediaPartForBinary(ai, data, 'application/pdf', input.fileName);
+          mediaParts.push(uploaded.mediaPart);
+          uploadedFileName = uploaded.uploadedFileName;
+        } else if (legacy.text) {
+          extractedFromFile = legacy.text;
+        } else if (legacy.embeddedImages?.length) {
+          for (const img of legacy.embeddedImages) {
+            mediaParts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
+          }
+        } else if (!userText) {
           return {
             textContent: '',
-            mediaPart: null,
+            mediaParts: [],
             unsupportedReason:
-              'Legacy binary .doc/.ppt files cannot be parsed directly. Save as .docx, .pptx, or .pdf, or paste the text.',
+              legacy.errorHint ||
+              `Could not extract readable text from this .${hintKind} file. If it contains only scanned images or is password-protected, export it as PDF or paste the text.`,
+          };
+        }
+      } else if (mimeType === 'image/svg+xml' || lowerName.endsWith('.svg')) {
+        const svgStr = Buffer.from(data, 'base64').toString('utf-8');
+        extractedFromFile = extractSvgText(svgStr);
+        if (!extractedFromFile && !userText) {
+          return {
+            textContent: '',
+            mediaParts: [],
+            unsupportedReason:
+              'This SVG contains only vector shapes with no readable text. Re-upload it from your device (auto-converts to PNG) or export as PNG/PDF.',
           };
         }
       } else if (mimeType.startsWith('text/') || mimeType === 'application/json') {
         extractedFromFile = Buffer.from(data, 'base64').toString('utf-8').trim();
-      } else if (mimeType === 'application/pdf' || mimeType.startsWith('image/')) {
-        if (data.length > INLINE_BINARY_CHAR_LIMIT) {
-          const buffer = Buffer.from(data, 'base64');
-          const blob = new Blob([new Uint8Array(buffer)], { type: mimeType });
-          let uploaded = await ai.files.upload({
-            file: blob,
-            config: {
-              mimeType,
-              displayName: (input.fileName || 'study_material').slice(0, 120),
-            },
-          });
-          uploadedFileName = uploaded.name;
-
-          for (let wait = 0; wait < 15 && uploaded.state === 'PROCESSING'; wait++) {
-            await sleep(1000);
-            if (!uploaded.name) break;
-            uploaded = await ai.files.get({ name: uploaded.name });
-          }
-
-          if (uploaded.state === 'FAILED' || !uploaded.uri) {
-            throw new Error('Uploaded file could not be processed by Gemini.');
-          }
-          mediaPart = {
-            fileData: {
-              fileUri: uploaded.uri,
-              mimeType: uploaded.mimeType || mimeType,
-            },
+      } else if (mimeType === 'application/pdf' || GEMINI_NATIVE_IMAGE_MIMES.has(mimeType)) {
+        const uploaded = await buildMediaPartForBinary(ai, data, mimeType, input.fileName);
+        mediaParts.push(uploaded.mediaPart);
+        uploadedFileName = uploaded.uploadedFileName;
+      } else if (mimeType.startsWith('image/')) {
+        if (!userText) {
+          return {
+            textContent: '',
+            mediaParts: [],
+            unsupportedReason: `Image format (${mimeType}) cannot be analyzed directly. Re-upload the file (GIF, BMP, AVIF, and SVG auto-convert in the browser) or convert it to PNG, JPEG, WebP, or HEIC.`,
           };
-        } else {
-          mediaPart = { inlineData: { mimeType, data } };
         }
-      } else if (!userText) {
-        return {
-          textContent: '',
-          mediaPart: null,
-          unsupportedReason: `Unsupported file format (${mimeType}). Attach a PDF, image, .docx, .pptx, or text file.`,
-        };
+      } else {
+        // Sniff unknown/octet-stream payloads by content signature before rejecting
+        const buffer = Buffer.from(data, 'base64');
+        const sniffed = await extractLegacyOfficeDocument(buffer, 'doc');
+        if (sniffed.detectedMimeType === 'application/pdf') {
+          const uploaded = await buildMediaPartForBinary(ai, data, 'application/pdf', input.fileName);
+          mediaParts.push(uploaded.mediaPart);
+          uploadedFileName = uploaded.uploadedFileName;
+        } else if (sniffed.text) {
+          extractedFromFile = sniffed.text;
+        } else if (!userText) {
+          return {
+            textContent: '',
+            mediaParts: [],
+            unsupportedReason:
+              sniffed.errorHint ||
+              `Unsupported file format (${mimeType}). Attach a PDF, image (PNG, JPEG, WebP, HEIC/HEIF, GIF, BMP, AVIF, SVG), .doc/.docx, .ppt/.pptx, or text file.`,
+          };
+        }
       }
     }
   }
@@ -542,7 +619,7 @@ async function prepareMaterialInput(
 
   return {
     textContent: combinedText,
-    mediaPart,
+    mediaParts,
     uploadedFileName,
   };
 }
@@ -667,11 +744,11 @@ export async function processSummarize(body: Record<string, unknown>): Promise<A
     if (prepared.unsupportedReason) {
       return { status: 400, data: { error: prepared.unsupportedReason } };
     }
-    if (!prepared.textContent && !prepared.mediaPart) {
+    if (!prepared.textContent && prepared.mediaParts.length === 0) {
       return {
         status: 400,
         data: {
-          error: 'Provide lecture notes text or attach a supported file (.pdf, .docx, .pptx, .txt, .md, or image).',
+          error: 'Provide lecture notes text or attach a supported file (.pdf, .doc/.docx, .ppt/.pptx, .txt, .md, or image).',
         },
       };
     }
@@ -705,9 +782,7 @@ export async function processSummarize(body: Record<string, unknown>): Promise<A
       .filter(Boolean)
       .join('\n');
 
-    const parts: GeminiContentPart[] = [];
-    if (prepared.mediaPart) parts.push(prepared.mediaPart);
-    parts.push({ text: promptText });
+    const parts: GeminiContentPart[] = [...prepared.mediaParts, { text: promptText }];
 
     const response = await generateWithRetryAndFallback(ai, {
       contents: { parts },
@@ -846,7 +921,7 @@ export async function processQuiz(body: Record<string, unknown>): Promise<AiHand
     if (prepared.unsupportedReason) {
       return { status: 400, data: { error: prepared.unsupportedReason } };
     }
-    if (!prepared.textContent && !prepared.mediaPart) {
+    if (!prepared.textContent && prepared.mediaParts.length === 0) {
       return {
         status: 400,
         data: { error: 'Provide notes, past questions, or a supported file to generate a quiz.' },
@@ -918,9 +993,7 @@ export async function processQuiz(body: Record<string, unknown>): Promise<AiHand
         .filter(Boolean)
         .join('\n');
 
-      const parts: GeminiContentPart[] = [];
-      if (prepared.mediaPart) parts.push(prepared.mediaPart);
-      parts.push({ text: promptText });
+      const parts: GeminiContentPart[] = [...prepared.mediaParts, { text: promptText }];
 
       const response = await generateWithRetryAndFallback(ai, {
         contents: { parts },
@@ -1009,7 +1082,7 @@ export async function processFlashcards(body: Record<string, unknown>): Promise<
     if (prepared.unsupportedReason) {
       return { status: 400, data: { error: prepared.unsupportedReason } };
     }
-    if (!prepared.textContent && !prepared.mediaPart) {
+    if (!prepared.textContent && prepared.mediaParts.length === 0) {
       return { status: 400, data: { error: 'Provide notes or a supported file to generate flashcards.' } };
     }
 
@@ -1028,9 +1101,7 @@ export async function processFlashcards(body: Record<string, unknown>): Promise<
       .filter(Boolean)
       .join('\n');
 
-    const parts: GeminiContentPart[] = [];
-    if (prepared.mediaPart) parts.push(prepared.mediaPart);
-    parts.push({ text: promptText });
+    const parts: GeminiContentPart[] = [...prepared.mediaParts, { text: promptText }];
 
     const response = await generateWithRetryAndFallback(ai, {
       contents: { parts },
@@ -1118,7 +1189,7 @@ export async function processExplain(body: Record<string, unknown>): Promise<AiH
     if (prepared.unsupportedReason) {
       return { status: 400, data: { error: prepared.unsupportedReason } };
     }
-    if (!prepared.textContent && !prepared.mediaPart) {
+    if (!prepared.textContent && prepared.mediaParts.length === 0) {
       return {
         status: 400,
         data: { error: 'Provide the past question text or attach a supported file to explain.' },
@@ -1144,9 +1215,7 @@ export async function processExplain(body: Record<string, unknown>): Promise<AiH
       .filter(Boolean)
       .join('\n');
 
-    const parts: GeminiContentPart[] = [];
-    if (prepared.mediaPart) parts.push(prepared.mediaPart);
-    parts.push({ text: promptText });
+    const parts: GeminiContentPart[] = [...prepared.mediaParts, { text: promptText }];
 
     const response = await generateWithRetryAndFallback(ai, {
       contents: { parts },
