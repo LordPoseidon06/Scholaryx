@@ -4,7 +4,7 @@ import { Calendar as CalendarIcon, Check, ChevronLeft, ChevronRight, Plus, Trash
 import { AnimatePresence, motion } from 'motion/react';
 import { EASE_OUT_EXPO, ModalShell } from '../components/MotionPrimitives';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { clampString, formatReadableDate, getDaysUntil, getTodayIsoDate, normalizeCourseCode } from '../lib/utils';
 import type { CalendarEvent, CalendarEventType } from '../types';
 
@@ -40,7 +40,7 @@ export function CalendarPage() {
           .sort((a, b) => a.date.localeCompare(b.date));
         setEvents(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/events`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `users/${user.uid}/events`)
     );
     return () => unsub();
   }, [user]);

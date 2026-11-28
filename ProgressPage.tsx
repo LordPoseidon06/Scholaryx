@@ -5,7 +5,7 @@ import { motion } from 'motion/react';
 import { EASE_OUT_EXPO, ModalShell } from '../components/MotionPrimitives';
 import { QuizPerformanceChart } from '../components/QuizPerformanceChart';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { downloadQuizAsHtml, downloadQuizAsMarkdown } from '../lib/quizExport';
 import { clampString, formatTimestamp, getGhanaAcademicStanding, getTimestampMillis, getTodayIsoDate, normalizeCourseCode } from '../lib/utils';
 import type { Enrollment, QuizAttempt, StudyLog } from '../types';
@@ -56,7 +56,7 @@ export function ProgressPage({ onReviewQuiz }: ProgressPageProps) {
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setEnrollments(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/enrollments`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `users/${user.uid}/enrollments`)
     );
 
     const unsubLogs = onSnapshot(
@@ -67,7 +67,7 @@ export function ProgressPage({ onReviewQuiz }: ProgressPageProps) {
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setStudyLogs(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/studyLogs`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `users/${user.uid}/studyLogs`)
     );
 
     const unsubQuizzes = onSnapshot(
@@ -78,7 +78,7 @@ export function ProgressPage({ onReviewQuiz }: ProgressPageProps) {
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setQuizAttempts(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/quizAttempts`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `users/${user.uid}/quizAttempts`)
     );
 
     return () => {

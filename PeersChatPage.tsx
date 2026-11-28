@@ -30,7 +30,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { EASE_OUT_EXPO, SegmentedTabs } from '../components/MotionPrimitives';
 import { UserAvatar } from '../components/UserAvatar';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { clampString, formatTimestamp, getConversationId, getTimestampMillis } from '../lib/utils';
 import type { ChatMessage, Conversation, NavSection, PastQuestion, StudentProfile, StudyMaterial } from '../types';
 
@@ -137,7 +137,7 @@ export function PeersChatPage({
           .filter((p) => p.uid !== user.uid);
         setPeers(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'profiles')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'profiles')
     );
 
     const convQ = query(
@@ -152,7 +152,7 @@ export function PeersChatPage({
           .sort((a, b) => getTimestampMillis(b.updatedAt) - getTimestampMillis(a.updatedAt));
         setConversations(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'conversations')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'conversations')
     );
 
     return () => {
@@ -173,7 +173,7 @@ export function PeersChatPage({
             .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt))
         );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'studyMaterials')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'studyMaterials')
     );
 
     const unsubPqs = onSnapshot(
@@ -185,7 +185,7 @@ export function PeersChatPage({
             .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt))
         );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'pastQuestions')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'pastQuestions')
     );
 
     return () => {
@@ -270,7 +270,7 @@ export function PeersChatPage({
       },
       (err) => {
         setChatError(err instanceof Error ? err.message : 'Unable to load messages for this conversation.');
-        handleFirestoreError(err, OperationType.LIST, `conversations/${convId}/messages`);
+        handleSnapshotError(err, OperationType.LIST, `conversations/${convId}/messages`);
       }
     );
     return () => unsub();

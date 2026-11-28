@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { addDoc, collection, onSnapshot, query, serverTimestamp, where } from 'firebase/firestore';
+import { addDoc, collection, limit, onSnapshot, query, serverTimestamp, where } from 'firebase/firestore';
 import {
   ArrowRight,
   CalendarRange,
@@ -17,7 +17,7 @@ import { motion } from 'motion/react';
 import { LecturerAcknowledgement } from '../components/LecturerAcknowledgement';
 import { EASE_OUT_EXPO, SegmentedTabs } from '../components/MotionPrimitives';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { computeStudyStreak, formatReadableDate, getDaysUntil, getTimestampMillis, getTodayIsoDate } from '../lib/utils';
 import type { CalendarEvent, Enrollment, NavSection, PastQuestion, StudyLog, StudyMaterial, StudyTask } from '../types';
 
@@ -73,7 +73,7 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setTasks(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/tasks`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `users/${user.uid}/tasks`)
     );
 
     const unsubEvents = onSnapshot(
@@ -84,7 +84,7 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
           .sort((a, b) => a.date.localeCompare(b.date));
         setEvents(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/events`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `users/${user.uid}/events`)
     );
 
     const unsubEnrollments = onSnapshot(
@@ -95,7 +95,7 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setEnrollments(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/enrollments`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `users/${user.uid}/enrollments`)
     );
 
     const unsubLogs = onSnapshot(
@@ -106,29 +106,29 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setStudyLogs(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/studyLogs`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `users/${user.uid}/studyLogs`)
     );
 
     const unsubMaterials = onSnapshot(
-      query(collection(db, 'studyMaterials'), where('visibility', 'in', ['course', 'public'])),
+      query(collection(db, 'studyMaterials'), where('visibility', 'in', ['course', 'public']), limit(60)),
       (snap) => {
         const docs = snap.docs
           .map((d) => ({ id: d.id, ...d.data() } as StudyMaterial))
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setMaterials(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'studyMaterials')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'studyMaterials')
     );
 
     const unsubQuestions = onSnapshot(
-      query(collection(db, 'pastQuestions'), where('isPublic', '==', true)),
+      query(collection(db, 'pastQuestions'), where('isPublic', '==', true), limit(60)),
       (snap) => {
         const docs = snap.docs
           .map((d) => ({ id: d.id, ...d.data() } as PastQuestion))
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setPastQuestions(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'pastQuestions')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'pastQuestions')
     );
 
     return () => {

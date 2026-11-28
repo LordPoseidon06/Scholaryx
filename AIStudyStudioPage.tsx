@@ -26,7 +26,7 @@ import { MarkdownView } from '../components/MarkdownView';
 import { AiErrorBanner, EASE_OUT_EXPO, SegmentedTabs } from '../components/MotionPrimitives';
 import { useAuth } from '../context/AuthContext';
 import { useAiStudioQueue, type AiStudioJobResult, type AiStudioMode, type AiStudioQueueItem } from '../lib/aiQueue';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { loadAttachmentDataUrl } from '../lib/fileChunks';
 import { downloadQuizAsHtml, downloadQuizAsMarkdown } from '../lib/quizExport';
 import { downloadNotesAsHtml, downloadNotesAsMarkdown } from '../lib/notesExport';
@@ -259,7 +259,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setMaterials(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'studyMaterials')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'studyMaterials')
     );
 
     const pqQ = query(collection(db, 'pastQuestions'), where('isPublic', '==', true));
@@ -271,7 +271,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setPastQuestions(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'pastQuestions')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'pastQuestions')
     );
 
     const quizQ = query(
@@ -286,7 +286,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setSavedQuizzes(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/quizAttempts`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `users/${user.uid}/quizAttempts`)
     );
 
     return () => {
@@ -1166,7 +1166,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
                 </div>
               ) : (
                 <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
-                  Paste your notes, upload a document (.pdf, .docx, .pptx, image up to 100 MB), or select a library item on the left, then click Summarize Notes.
+                  Paste your notes, upload a document (.pdf, .doc/.docx, .ppt/.pptx, image up to 100 MB), or select a library item on the left, then click Summarize Notes.
                 </div>
               )}
             </>

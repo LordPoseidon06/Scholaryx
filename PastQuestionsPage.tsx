@@ -8,7 +8,7 @@ import { PdfAnnotator } from '../components/PdfAnnotator';
 import { ShareToPeerModal } from '../components/ShareToPeerModal';
 import { useAuth } from '../context/AuthContext';
 import { useBookmarks } from '../lib/bookmarks';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { deleteFileChunks, loadAttachmentDataUrl, splitDataUrlIntoChunks, uploadFileChunks } from '../lib/fileChunks';
 import { downloadNotesAsHtml, downloadNotesAsMarkdown } from '../lib/notesExport';
 import { clampString, formatFileSize, formatTimestamp, getTimestampMillis, isPdfAttachment, MAX_INLINE_DATA_URL_CHARS, normalizeCourseCode, parseAiResponse, readStudyFile } from '../lib/utils';
@@ -100,7 +100,7 @@ export function PastQuestionsPage({
       },
       (err) => {
         setLoading(false);
-        handleFirestoreError(err, OperationType.LIST, 'pastQuestions');
+        handleSnapshotError(err, OperationType.LIST, 'pastQuestions');
       }
     );
     return () => unsub();
@@ -160,7 +160,7 @@ export function PastQuestionsPage({
       (snap) => {
         setComments(snap.docs.map((d) => ({ id: d.id, ...d.data() } as PastQuestionComment)));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `pastQuestions/${selected.id}/comments`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `pastQuestions/${selected.id}/comments`)
     );
     return () => {
       cancelled = true;

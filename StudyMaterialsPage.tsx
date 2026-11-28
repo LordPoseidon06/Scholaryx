@@ -8,7 +8,7 @@ import { PdfAnnotator } from '../components/PdfAnnotator';
 import { ShareToPeerModal } from '../components/ShareToPeerModal';
 import { useAuth } from '../context/AuthContext';
 import { useBookmarks } from '../lib/bookmarks';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { deleteFileChunks, loadAttachmentDataUrl, splitDataUrlIntoChunks, uploadFileChunks } from '../lib/fileChunks';
 import { downloadNotesAsHtml, downloadNotesAsMarkdown } from '../lib/notesExport';
 import { clampString, formatFileSize, formatTimestamp, getTimestampMillis, isPdfAttachment, MAX_INLINE_DATA_URL_CHARS, normalizeCourseCode, parseAiResponse, readStudyFile } from '../lib/utils';
@@ -82,7 +82,7 @@ export function StudyMaterialsPage({
       },
       (err) => {
         setLoading(false);
-        handleFirestoreError(err, OperationType.LIST, 'studyMaterials');
+        handleSnapshotError(err, OperationType.LIST, 'studyMaterials');
       }
     );
 
@@ -99,7 +99,7 @@ export function StudyMaterialsPage({
           .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setMyPrivateMaterials(docs);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'studyMaterials')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'studyMaterials')
     );
 
     return () => {

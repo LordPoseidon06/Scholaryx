@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
+  AlertTriangle,
   CalendarRange,
   ChartSpline,
+  ExternalLink,
   FileStack,
   GraduationCap,
   LayoutGrid,
@@ -24,6 +26,7 @@ import { EmailVerificationGate } from './components/EmailVerificationGate';
 import { EASE_OUT_EXPO, PageTransition } from './components/MotionPrimitives';
 import { UserAvatar } from './components/UserAvatar';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { FIRESTORE_UPGRADE_URL } from './lib/firebase';
 import { AIStudyStudioPage } from './pages/AIStudyStudioPage';
 import { AdminPage } from './pages/AdminPage';
 import { CalendarPage } from './pages/CalendarPage';
@@ -245,7 +248,19 @@ function isWorkspaceRouteState(val: unknown): val is WorkspaceRouteState {
 }
 
 function WorkspaceShell() {
-  const { user, profile, isAdmin, blockedRecord, platformConfig, loading, logout, theme, toggleTheme } = useAuth();
+  const {
+    user,
+    profile,
+    isAdmin,
+    blockedRecord,
+    platformConfig,
+    quotaExceeded,
+    dismissQuotaExceeded,
+    loading,
+    logout,
+    theme,
+    toggleTheme,
+  } = useAuth();
   const [initialRoute] = useState<WorkspaceRouteState>(parseRouteFromLocation);
   const [section, setSection] = useState<NavSection>(initialRoute.section);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -648,6 +663,48 @@ function WorkspaceShell() {
             !(section === 'peers' && Boolean(targetPeerUid)) ? 'pb-16 lg:pb-8' : ''
           }`}
         >
+          {quotaExceeded && (
+            <div className="mb-5 flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50/95 px-4 py-3 text-xs text-amber-950 shadow-2xs dark:border-amber-800/70 dark:bg-amber-950/45 dark:text-amber-100">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="font-display text-xs font-bold">
+                  Daily Database Read Limit Reached
+                </p>
+                <p className="leading-relaxed opacity-90">
+                  Firestore has reached its free daily read unit limit for today. Cached study materials remain visible, and the free daily quota resets tomorrow.
+                </p>
+                <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                  <a
+                    href={FIRESTORE_UPGRADE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-amber-900 underline decoration-amber-500/70 underline-offset-2 hover:text-amber-700 dark:text-amber-200 dark:hover:text-amber-100"
+                  >
+                    <span>Upgrade Database Plan</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                  <a
+                    href="https://firebase.google.com/pricing#cloud-firestore"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-amber-800 underline decoration-amber-400/60 underline-offset-2 hover:text-amber-950 dark:text-amber-300 dark:hover:text-amber-100"
+                  >
+                    <span>View Spark Enterprise Quotas</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={dismissQuotaExceeded}
+                className="rounded-lg p-1 text-amber-700 transition-colors hover:bg-amber-200/60 dark:text-amber-300 dark:hover:bg-amber-900/50"
+                aria-label="Dismiss quota notice"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {platformConfig?.isActive &&
             (platformConfig.announcementTitle || platformConfig.announcementBody) && (
               <div

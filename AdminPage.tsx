@@ -38,7 +38,7 @@ import {
   removeUserAccountData,
   unblockUserAccount,
 } from '../lib/admin';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleSnapshotError, OperationType } from '../lib/firebase';
 import { formatFileSize, formatTimestamp, getTimestampMillis } from '../lib/utils';
 import type {
   AnnouncementTone,
@@ -144,7 +144,7 @@ export function AdminPage() {
       (snap) => {
         setUsersList(snap.docs.map((d) => ({ ...(d.data() as UserAccount), uid: d.id })));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'users')
     );
 
     const unsubProfiles = onSnapshot(
@@ -152,7 +152,7 @@ export function AdminPage() {
       (snap) => {
         setProfilesList(snap.docs.map((d) => ({ ...(d.data() as StudentProfile), uid: d.id })));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'profiles')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'profiles')
     );
 
     const unsubBlocked = onSnapshot(
@@ -162,7 +162,7 @@ export function AdminPage() {
           snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BlockedUserRecord, 'id'>) }))
         );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'blockedUsers')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'blockedUsers')
     );
 
     const unsubMaterials = onSnapshot(
@@ -172,7 +172,7 @@ export function AdminPage() {
         list.sort((a, b) => getTimestampMillis(b.updatedAt) - getTimestampMillis(a.updatedAt));
         setMaterials(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'studyMaterials')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'studyMaterials')
     );
 
     const unsubPq = onSnapshot(
@@ -182,7 +182,7 @@ export function AdminPage() {
         list.sort((a, b) => getTimestampMillis(b.updatedAt) - getTimestampMillis(a.updatedAt));
         setPastQuestions(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'pastQuestions')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'pastQuestions')
     );
 
     const unsubConvs = onSnapshot(
@@ -192,7 +192,7 @@ export function AdminPage() {
         list.sort((a, b) => getTimestampMillis(b.updatedAt) - getTimestampMillis(a.updatedAt));
         setConversations(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'conversations')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'conversations')
     );
 
     return () => {
@@ -216,7 +216,7 @@ export function AdminPage() {
       (snap) => {
         setPqComments(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PastQuestionComment, 'id'>) })));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `pastQuestions/${inspectPq.id}/comments`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `pastQuestions/${inspectPq.id}/comments`)
     );
   }, [user, isAdmin, inspectPq]);
 
@@ -231,7 +231,7 @@ export function AdminPage() {
       (snap) => {
         setChatMessages(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) })));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `conversations/${inspectChat.id}/messages`)
+      (err) => handleSnapshotError(err, OperationType.LIST, `conversations/${inspectChat.id}/messages`)
     );
   }, [user, isAdmin, inspectChat]);
 

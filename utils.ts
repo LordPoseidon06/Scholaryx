@@ -87,6 +87,7 @@ const EXTENSION_MIME_MAP: Record<string, string> = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  rtf: 'application/rtf',
   txt: 'text/plain',
   md: 'text/markdown',
   markdown: 'text/markdown',
@@ -96,14 +97,34 @@ const EXTENSION_MIME_MAP: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
+  jfif: 'image/jpeg',
   webp: 'image/webp',
   gif: 'image/gif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  svg: 'image/svg+xml',
+  ico: 'image/x-icon',
 };
+
+const GEMINI_NATIVE_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
 
 const BLOCKED_BINARY_EXTENSIONS = /\.(mp4|mov|avi|mkv|webm|mp3|wav|m4a|aac|zip|rar|7z|tar|gz|apk|exe|dmg|iso)$/i;
 
 export function inferMimeTypeFromExtension(fileName: string, rawType?: string): string {
-  const cleanRaw = (rawType || '').trim().toLowerCase();
+  let cleanRaw = (rawType || '').trim().toLowerCase();
+  if (cleanRaw === 'image/jpg' || cleanRaw === 'image/pjpeg') {
+    cleanRaw = 'image/jpeg';
+  }
   if (cleanRaw && cleanRaw !== 'application/octet-stream' && cleanRaw !== 'binary/octet-stream') {
     return cleanRaw.slice(0, 100);
   }
@@ -181,6 +202,39 @@ function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
+async function rasterizeImageFileToPng(file: File): Promise<{ dataUrl: string; sizeBytes: number } | null> {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return null;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = objectUrl;
+    });
+    const rawW = img.naturalWidth || img.width || 1200;
+    const rawH = img.naturalHeight || img.height || 900;
+    const maxDim = 2400;
+    const scale = Math.min(1, maxDim / Math.max(rawW, rawH));
+    const width = Math.max(1, Math.round(rawW * scale));
+    const height = Math.max(1, Math.round(rawH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, width, height);
+    const pngDataUrl = canvas.toDataURL('image/png');
+    const approxBytes = Math.round((pngDataUrl.length * 3) / 4);
+    return { dataUrl: pngDataUrl, sizeBytes: approxBytes };
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export async function readStudyFile(file: File): Promise<ParsedUploadResult> {
   const name = file.name.slice(0, 180);
   if (BLOCKED_BINARY_EXTENSIONS.test(name)) {
@@ -198,7 +252,7 @@ export async function readStudyFile(file: File): Promise<ParsedUploadResult> {
   }
 
   const isTextLike =
-    mime.startsWith('text/') ||
+    (mime.startsWith('text/') && mime !== 'text/html') ||
     /\.(txt|md|markdown|csv|json|py|ts|tsx|js|java|c|cpp|sql|tex)$/i.test(file.name);
 
   if (isTextLike) {
@@ -214,6 +268,19 @@ export async function readStudyFile(file: File): Promise<ParsedUploadResult> {
       extractedText,
       fileDataUrl,
     };
+  }
+
+  // Auto-convert browser-decodable image formats not natively accepted by Gemini (e.g. GIF, BMP, AVIF, SVG) into PNG
+  if (mime.startsWith('image/') && !GEMINI_NATIVE_IMAGE_MIMES.has(mime)) {
+    const converted = await rasterizeImageFileToPng(file);
+    if (converted) {
+      return {
+        fileName: name,
+        fileMimeType: 'image/png',
+        fileSizeBytes: converted.sizeBytes,
+        fileDataUrl: converted.dataUrl,
+      };
+    }
   }
 
   const dataUrl = await readAsDataUrl(file);

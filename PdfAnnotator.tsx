@@ -26,7 +26,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { clampString, formatTimestamp, getTimestampMillis } from '../lib/utils';
 import type { AnnotationColor, HighlightRect, MaterialAnnotation } from '../types';
 import { SegmentedTabs } from './MotionPrimitives';
@@ -723,7 +723,7 @@ export function PdfAnnotator({ dataUrl, materialId, fileName, readOnly = false }
         setAnnotations(docs);
       },
       (err) =>
-        handleFirestoreError(
+        handleSnapshotError(
           err,
           OperationType.LIST,
           `studyMaterials/${materialId}/annotations`
