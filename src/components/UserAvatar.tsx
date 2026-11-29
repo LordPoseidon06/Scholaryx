@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { isSafeAvatarUrl } from '../lib/avatar';
 import { getInitials } from '../lib/utils';
 
-type AvatarSize = 'sm' | 'md' | 'lg';
+type AvatarSize = 'sm' | 'md' | 'lg' | 'xl' | '2xl';
 type AvatarVariant = 'slate' | 'blue';
 
 interface UserAvatarProps {
@@ -17,6 +17,8 @@ const SIZE_CLASSES: Record<AvatarSize, string> = {
   sm: 'h-8 w-8 text-xs',
   md: 'h-9 w-9 text-xs',
   lg: 'h-16 w-16 text-lg font-bold',
+  xl: 'h-28 w-28 text-3xl font-bold',
+  '2xl': 'h-36 w-36 text-4xl font-bold',
 };
 
 const VARIANT_CLASSES: Record<AvatarVariant, string> = {

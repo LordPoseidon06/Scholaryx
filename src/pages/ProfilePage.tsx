@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Camera, Check, Link2, Moon, Plus, Save, Sun, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { EASE_OUT_EXPO } from '../components/MotionPrimitives';
+import { ProfilePhotoLightbox } from '../components/PeerProfileModal';
 import { SearchableSelectCombobox } from '../components/SearchableSelectCombobox';
 import { UserAvatar } from '../components/UserAvatar';
 import { useAuth } from '../context/AuthContext';
@@ -31,6 +32,7 @@ export function ProfilePage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [resetSentNotice, setResetSentNotice] = useState<string | null>(null);
   const [sendingReset, setSendingReset] = useState(false);
+  const [photoPreviewOpen, setPhotoPreviewOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const usesPasswordAuth = Boolean(user?.providerData?.some((p) => p.providerId === 'password'));
@@ -185,12 +187,20 @@ export function ProfilePage() {
         <div className="flex flex-wrap items-center justify-between gap-5">
           <div className="flex min-w-0 flex-1 items-center gap-5">
             <div className="relative shrink-0">
-              <UserAvatar
-                name={displayName || user?.displayName || 'ST'}
-                photoURL={photoURL || user?.photoURL}
-                size="lg"
-                variant="blue"
-              />
+              <button
+                type="button"
+                onClick={() => setPhotoPreviewOpen(true)}
+                className="block rounded-full transition-transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                title="View profile picture"
+                aria-label="View profile picture"
+              >
+                <UserAvatar
+                  name={displayName || user?.displayName || 'ST'}
+                  photoURL={photoURL || user?.photoURL}
+                  size="lg"
+                  variant="blue"
+                />
+              </button>
               <button
                 type="button"
                 disabled={photoBusy}
@@ -535,6 +545,14 @@ export function ProfilePage() {
           )}
         </AnimatePresence>
       </form>
+
+      <ProfilePhotoLightbox
+        open={photoPreviewOpen}
+        onClose={() => setPhotoPreviewOpen(false)}
+        name={displayName || user?.displayName || 'Student'}
+        subtitle={[university, program, yearOfStudy].filter(Boolean).join(' · ')}
+        photoURL={photoURL || user?.photoURL}
+      />
     </div>
   );
 }

@@ -24,6 +24,7 @@ import { ScholaryxLogo } from './components/BrandLogo';
 import { BlockedAccountGate } from './components/BlockedAccountGate';
 import { EmailVerificationGate } from './components/EmailVerificationGate';
 import { EASE_OUT_EXPO, PageTransition } from './components/MotionPrimitives';
+import { PeerProfileModal, type PeerProfileTarget } from './components/PeerProfileModal';
 import { UserAvatar } from './components/UserAvatar';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { FIRESTORE_UPGRADE_URL } from './lib/firebase';
@@ -268,6 +269,7 @@ function WorkspaceShell() {
   const [targetMaterialId, setTargetMaterialId] = useState<string | null>(initialRoute.materialId);
   const [targetQuestionId, setTargetQuestionId] = useState<string | null>(initialRoute.questionId);
   const [targetPeerUid, setTargetPeerUid] = useState<string | null>(initialRoute.peerUid);
+  const [inspectedPeer, setInspectedPeer] = useState<PeerProfileTarget | null>(null);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => item.id !== 'admin' || isAdmin);
 
@@ -278,6 +280,7 @@ function WorkspaceShell() {
       setTargetPeerUid(resolvedSection === 'peers' ? next.peerUid : null);
       setTargetMaterialId(resolvedSection === 'materials' ? next.materialId : null);
       setTargetQuestionId(resolvedSection === 'past-questions' ? next.questionId : null);
+      setInspectedPeer(null);
       setMobileOpen(false);
     },
     [isAdmin]
@@ -326,6 +329,12 @@ function WorkspaceShell() {
       navigateTo('overview', { replace: true });
     }
   }, [loading, section, isAdmin, navigateTo]);
+
+  useEffect(() => {
+    if (!user) {
+      setInspectedPeer(null);
+    }
+  }, [user]);
 
   // Clean ?resource query param on boot & ensure initial history entry has state
   useEffect(() => {
@@ -403,16 +412,26 @@ function WorkspaceShell() {
   const activeNav = visibleNavItems.find((n) => n.id === section) || visibleNavItems[0];
   const ActiveNavIcon = activeNav.icon;
 
+  const openMaterialFromFeed = (materialId: string) => {
+    navigateTo('materials', { materialId });
+  };
+
   const renderSection = () => {
     switch (section) {
       case 'overview':
-        return <OverviewPage onNavigate={(s) => navigateTo(s)} />;
+        return (
+          <OverviewPage
+            onNavigate={(s) => navigateTo(s)}
+            onOpenMaterial={openMaterialFromFeed}
+          />
+        );
       case 'past-questions':
         return (
           <PastQuestionsPage
             initialQuestionId={targetQuestionId}
             onClearInitialQuestion={() => setTargetQuestionId(null)}
             onMessageAuthor={handleMessageAuthor}
+            onViewProfile={setInspectedPeer}
             onSendToAIStudio={handleSendToAIStudio}
           />
         );
@@ -422,6 +441,7 @@ function WorkspaceShell() {
             initialMaterialId={targetMaterialId}
             onClearInitialMaterial={() => setTargetMaterialId(null)}
             onMessageAuthor={handleMessageAuthor}
+            onViewProfile={setInspectedPeer}
             onSendToAIStudio={handleSendToAIStudio}
           />
         );
@@ -456,15 +476,28 @@ function WorkspaceShell() {
             activePeerUid={targetPeerUid}
             onSelectPeerUid={(uid) => navigateTo('peers', { peerUid: uid })}
             onOpenResource={handleOpenResource}
+            onViewProfile={setInspectedPeer}
             onNavigate={(s) => navigateTo(s)}
           />
         );
       case 'profile':
         return <ProfilePage />;
       case 'admin':
-        return isAdmin ? <AdminPage /> : <OverviewPage onNavigate={(s) => navigateTo(s)} />;
+        return isAdmin ? (
+          <AdminPage />
+        ) : (
+          <OverviewPage
+            onNavigate={(s) => navigateTo(s)}
+            onOpenMaterial={openMaterialFromFeed}
+          />
+        );
       default:
-        return <OverviewPage onNavigate={(s) => navigateTo(s)} />;
+        return (
+          <OverviewPage
+            onNavigate={(s) => navigateTo(s)}
+            onOpenMaterial={openMaterialFromFeed}
+          />
+        );
     }
   };
 
@@ -769,6 +802,23 @@ function WorkspaceShell() {
           </nav>
         )}
       </div>
+
+      <PeerProfileModal
+        target={inspectedPeer}
+        onClose={() => setInspectedPeer(null)}
+        onMessagePeer={(uid) => {
+          setInspectedPeer(null);
+          navigateTo('peers', { peerUid: uid });
+        }}
+        onOpenMaterial={(id) => {
+          setInspectedPeer(null);
+          navigateTo('materials', { materialId: id });
+        }}
+        onOpenQuestion={(id) => {
+          setInspectedPeer(null);
+          navigateTo('past-questions', { questionId: id });
+        }}
+      />
     </div>
   );
 }

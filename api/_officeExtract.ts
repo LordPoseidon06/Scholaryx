@@ -413,20 +413,26 @@ export async function extractOoxmlText(
         return numA - numB;
       });
 
+    const extractDrawingParagraphs = (xmlRaw: string): string[] =>
+      xmlRaw
+        .replace(/<mc:Fallback\b[\s\S]*?<\/mc:Fallback>/gi, '')
+        .split(/<\/a:p>/i)
+        .map((p) =>
+          Array.from(p.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g))
+            .map((m) => decodeXmlEntities(m[1]))
+            .join('')
+            .replace(/\s+/g, ' ')
+            .trim()
+        )
+        .filter(Boolean);
+
     const slideTexts: string[] = [];
     for (const slidePath of slideFiles) {
       const xml = await zip.file(slidePath)?.async('string');
       if (!xml) continue;
       const slideNum = slidePath.match(/slide(\d+)\.xml/i)?.[1] || '';
 
-      const paragraphs = xml.split(/<\/a:p>/i).map((p) =>
-        Array.from(p.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g))
-          .map((m) => decodeXmlEntities(m[1]))
-          .join('')
-          .replace(/\s+/g, ' ')
-          .trim()
-      );
-      const cleaned = paragraphs.filter(Boolean).join('\n').trim();
+      const cleaned = extractDrawingParagraphs(xml).join('\n').trim();
 
       // Also pull speaker notes if present for this slide
       let notesText = '';
@@ -435,14 +441,7 @@ export async function extractOoxmlText(
           .file(`ppt/notesSlides/notesSlide${slideNum}.xml`)
           ?.async('string');
         if (notesXml) {
-          const noteParas = notesXml.split(/<\/a:p>/i).map((p) =>
-            Array.from(p.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g))
-              .map((m) => decodeXmlEntities(m[1]))
-              .join('')
-              .replace(/\s+/g, ' ')
-              .trim()
-          );
-          const candidateNotes = noteParas
+          const candidateNotes = extractDrawingParagraphs(notesXml)
             .filter((line) => line && line !== slideNum)
             .join('\n')
             .trim();
@@ -461,16 +460,15 @@ export async function extractOoxmlText(
       }
     }
 
-    // Fallback: SmartArt diagrams if slides alone yielded very little
+    // Fallback: SmartArt diagrams or charts if slides alone yielded very little
     if (slideTexts.length === 0) {
-      const diagramFiles = fileNames.filter((n) => /^ppt\/diagrams\/data\d+\.xml$/i.test(n)).sort();
-      for (const diag of diagramFiles) {
-        const xml = await zip.file(diag)?.async('string');
+      const extraFiles = fileNames
+        .filter((n) => /^ppt\/(diagrams\/data|charts\/chart)\d*\.xml$/i.test(n))
+        .sort();
+      for (const extra of extraFiles) {
+        const xml = await zip.file(extra)?.async('string');
         if (!xml) continue;
-        const text = Array.from(xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g))
-          .map((m) => decodeXmlEntities(m[1]).trim())
-          .filter(Boolean)
-          .join(' ');
+        const text = extractDrawingParagraphs(xml).join(' ');
         if (text) slideTexts.push(text);
       }
     }
@@ -514,21 +512,245 @@ const PPT_REC_TEXT_BYTES_ATOM = 0x0fa8;
 const PPT_REC_CSTRING = 0x0fba;
 const PPT_REC_CRYPT_SESSION = 0x2f14;
 
-function extractPptDocumentStreamText(stream: Buffer): { text: string; encrypted: boolean } {
+function shouldDescendServerPptRecord(recVer: number, recType: number): boolean {
+  if (recVer === 0x0f) return true;
+  return (
+    recType === 0xf00d ||
+    recType === 0x040c ||
+    recType === 0xf002 ||
+    recType === 0xf003 ||
+    recType === 0xf004
+  );
+}
+
+function extractPptDocumentStreamText(
+  stream: Buffer,
+  currentUserBuf?: Buffer
+): { text: string; encrypted: boolean } {
   const slideBuckets: string[][] = [];
   const otherSlideTexts: string[] = [];
   const notesTexts: string[] = [];
   const seenBlocks = new Set<string>();
   let encrypted = false;
 
-  const pushUnique = (target: string[], rawText: string) => {
+  const pushUnique = (target: string[], rawText: string, localSeen: Set<string> = seenBlocks) => {
     const cleaned = normalizeExtractedText(rawText);
     if (!cleaned || isMasterBoilerplate(cleaned)) return;
     const dedupeKey = cleaned.replace(/\s+/g, ' ').toLowerCase();
-    if (seenBlocks.has(dedupeKey)) return;
-    seenBlocks.add(dedupeKey);
+    if (localSeen.has(dedupeKey)) return;
+    localSeen.add(dedupeKey);
     target.push(cleaned);
   };
+
+  // Resolve CurrentUserAtom -> UserEditAtom chain -> PersistDirectoryAtom live offsets
+  let offsetToCurrentEdit = 0;
+  if (currentUserBuf && currentUserBuf.length >= 20) {
+    const recType = currentUserBuf.readUInt16LE(2);
+    const recLen = currentUserBuf.readUInt32LE(4);
+    if (recType === 0x0ff6 && recLen >= 12 && 8 + 12 <= currentUserBuf.length) {
+      const headerToken = currentUserBuf.readUInt32LE(8 + 4);
+      if (headerToken === 0xf3d1c4df) encrypted = true;
+      offsetToCurrentEdit = currentUserBuf.readUInt32LE(8 + 8);
+    }
+  }
+
+  const persistMap = new Map<number, number>();
+  let docPersistIdRef = 0;
+  if (offsetToCurrentEdit > 0 && offsetToCurrentEdit + 28 <= stream.length) {
+    const visited = new Set<number>();
+    let editOff = offsetToCurrentEdit;
+    while (editOff > 0 && editOff + 28 <= stream.length && !visited.has(editOff)) {
+      visited.add(editOff);
+      const recType = stream.readUInt16LE(editOff + 2);
+      const recLen = stream.readUInt32LE(editOff + 4);
+      if (recType !== 0x0ff5 || recLen < 20 || editOff + 8 + recLen > stream.length) break;
+      const pStart = editOff + 8;
+      const offsetLastEdit = stream.readUInt32LE(pStart + 8);
+      const offsetPersistDirectory = stream.readUInt32LE(pStart + 12);
+      const docRef = stream.readUInt32LE(pStart + 16);
+      if (!docPersistIdRef && docRef > 0) docPersistIdRef = docRef;
+
+      if (offsetPersistDirectory > 0 && offsetPersistDirectory + 8 <= stream.length) {
+        const pdType = stream.readUInt16LE(offsetPersistDirectory + 2);
+        const pdLen = stream.readUInt32LE(offsetPersistDirectory + 4);
+        const pdStart = offsetPersistDirectory + 8;
+        const pdEnd = Math.min(stream.length, pdStart + pdLen);
+        if (pdType === 0x1772 && pdEnd > pdStart) {
+          let p = pdStart;
+          while (p + 4 <= pdEnd) {
+            const hdr = stream.readUInt32LE(p);
+            const persistIdStart = hdr & 0x000fffff;
+            const cPersist = (hdr >>> 20) & 0x00000fff;
+            p += 4;
+            if (cPersist === 0 || p + cPersist * 4 > pdEnd) break;
+            for (let k = 0; k < cPersist; k++) {
+              const id = persistIdStart + k;
+              const targetOffset = stream.readUInt32LE(p + k * 4);
+              if (!persistMap.has(id) && targetOffset < stream.length) {
+                persistMap.set(id, targetOffset);
+              }
+            }
+            p += cPersist * 4;
+          }
+        }
+      }
+      editOff = offsetLastEdit;
+    }
+  }
+
+  const extractContainerTexts = (recOffset: number): { texts: string[]; notesIdRef: number } => {
+    const texts: string[] = [];
+    const localSeen = new Set<string>();
+    let notesIdRef = 0;
+    if (recOffset < 0 || recOffset + 8 > stream.length) return { texts, notesIdRef };
+    const recLen = stream.readUInt32LE(recOffset + 4);
+    const recEnd = Math.min(stream.length, recOffset + 8 + recLen);
+
+    const walkSub = (start: number, end: number, depth: number) => {
+      if (depth > 36) return;
+      let off = start;
+      while (off + 8 <= end) {
+        const verAndInst = stream.readUInt16LE(off);
+        const recVer = verAndInst & 0x0f;
+        const recType = stream.readUInt16LE(off + 2);
+        const len = stream.readUInt32LE(off + 4);
+        const pStart = off + 8;
+        const pEnd = pStart + len;
+        if (len > end - pStart || pEnd < pStart) break;
+        if (recType === PPT_REC_CRYPT_SESSION) encrypted = true;
+        if (recType === PPT_REC_MAIN_MASTER) {
+          off = pEnd;
+          continue;
+        }
+        if (recType === 0x03ef && len >= 20) {
+          const nId = stream.readUInt32LE(pStart + 16);
+          if (nId > 0) notesIdRef = nId;
+        }
+        if (shouldDescendServerPptRecord(recVer, recType)) {
+          walkSub(pStart, pEnd, depth + 1);
+          off = pEnd;
+          continue;
+        }
+        if (recType === PPT_REC_TEXT_CHARS_ATOM && len >= 2) {
+          pushUnique(texts, stream.subarray(pStart, pEnd).toString('utf16le'), localSeen);
+        } else if (recType === PPT_REC_TEXT_BYTES_ATOM && len >= 1) {
+          pushUnique(texts, decodeWindows1252(stream.subarray(pStart, pEnd)), localSeen);
+        } else if (recType === PPT_REC_CSTRING && len >= 2) {
+          pushUnique(texts, stream.subarray(pStart, pEnd).toString('utf16le'), localSeen);
+        }
+        off = pEnd;
+      }
+    };
+
+    walkSub(recOffset + 8, recEnd, 0);
+    return { texts, notesIdRef };
+  };
+
+  // Try structured DocumentContainer -> SlideListWithText + PersistDirectory resolution first
+  let docOffset = docPersistIdRef > 0 ? persistMap.get(docPersistIdRef) ?? -1 : -1;
+  if (docOffset < 0) {
+    let scan = 0;
+    while (scan + 8 <= stream.length) {
+      const recType = stream.readUInt16LE(scan + 2);
+      const len = stream.readUInt32LE(scan + 4);
+      if (len > stream.length - (scan + 8)) break;
+      if (recType === PPT_REC_DOCUMENT) docOffset = scan;
+      scan += 8 + len;
+    }
+  }
+  if (docOffset >= 0 && docOffset + 8 <= stream.length) {
+    const docLen = stream.readUInt32LE(docOffset + 4);
+    const docEnd = Math.min(stream.length, docOffset + 8 + docLen);
+    const slideEntries: Array<{ persistIdRef: number; slideId: number; texts: string[] }> = [];
+    const noteEntries: Array<{ persistIdRef: number; slideId: number; texts: string[] }> = [];
+
+    const walkDoc = (start: number, end: number, depth: number) => {
+      if (depth > 20) return;
+      let off = start;
+      while (off + 8 <= end) {
+        const verAndInst = stream.readUInt16LE(off);
+        const recVer = verAndInst & 0x0f;
+        const recInst = (verAndInst >> 4) & 0x0fff;
+        const recType = stream.readUInt16LE(off + 2);
+        const len = stream.readUInt32LE(off + 4);
+        const pStart = off + 8;
+        const pEnd = pStart + len;
+        if (len > end - pStart || pEnd < pStart) break;
+        if (recType === PPT_REC_CRYPT_SESSION) encrypted = true;
+        if (recType === PPT_REC_SLIDE_LIST_WITH_TEXT) {
+          if (recInst === 0 || recInst === 2) {
+            const targetList = recInst === 0 ? slideEntries : noteEntries;
+            let current: { persistIdRef: number; slideId: number; texts: string[] } | null = null;
+            let currentSeen = new Set<string>();
+            let sub = pStart;
+            while (sub + 8 <= pEnd) {
+              const sType = stream.readUInt16LE(sub + 2);
+              const sLen = stream.readUInt32LE(sub + 4);
+              const spStart = sub + 8;
+              const spEnd = spStart + sLen;
+              if (sLen > pEnd - spStart || spEnd < spStart) break;
+              if (sType === PPT_REC_SLIDE_PERSIST_ATOM && sLen >= 16) {
+                current = {
+                  persistIdRef: stream.readUInt32LE(spStart),
+                  slideId: stream.readUInt32LE(spStart + 12),
+                  texts: [],
+                };
+                currentSeen = new Set<string>();
+                targetList.push(current);
+              } else if (current) {
+                if (sType === PPT_REC_TEXT_CHARS_ATOM && sLen >= 2) {
+                  pushUnique(current.texts, stream.subarray(spStart, spEnd).toString('utf16le'), currentSeen);
+                } else if (sType === PPT_REC_TEXT_BYTES_ATOM && sLen >= 1) {
+                  pushUnique(current.texts, decodeWindows1252(stream.subarray(spStart, spEnd)), currentSeen);
+                } else if (sType === PPT_REC_CSTRING && sLen >= 2) {
+                  pushUnique(current.texts, stream.subarray(spStart, spEnd).toString('utf16le'), currentSeen);
+                }
+              }
+              sub = spEnd;
+            }
+          }
+          off = pEnd;
+          continue;
+        }
+        if (recVer === 0x0f || recType === 0x040b) {
+          walkDoc(pStart, pEnd, depth + 1);
+        }
+        off = pEnd;
+      }
+    };
+
+    walkDoc(docOffset + 8, docEnd, 0);
+
+    const notesBySlideId = new Map<number, { persistIdRef: number; texts: string[] }>();
+    for (const n of noteEntries) {
+      notesBySlideId.set(n.slideId, { persistIdRef: n.persistIdRef, texts: n.texts });
+    }
+
+    for (const entry of slideEntries) {
+      const merged: string[] = [];
+      const seenInSlide = new Set<string>();
+      for (const t of entry.texts) pushUnique(merged, t, seenInSlide);
+      const slideOffset = persistMap.get(entry.persistIdRef);
+      if (slideOffset !== undefined) {
+        const containerInfo = extractContainerTexts(slideOffset);
+        for (const t of containerInfo.texts) pushUnique(merged, t, seenInSlide);
+        if (containerInfo.notesIdRef > 0) {
+          const noteMeta = notesBySlideId.get(containerInfo.notesIdRef);
+          if (noteMeta) {
+            for (const nt of noteMeta.texts) pushUnique(notesTexts, nt, seenBlocks);
+          }
+          const noteOffset = noteMeta
+            ? persistMap.get(noteMeta.persistIdRef)
+            : persistMap.get(containerInfo.notesIdRef);
+          if (noteOffset !== undefined) {
+            const noteContainer = extractContainerTexts(noteOffset);
+            for (const nt of noteContainer.texts) pushUnique(notesTexts, nt, seenBlocks);
+          }
+        }
+      }
+      if (merged.length > 0) slideBuckets.push(merged);
+    }
+  }
 
   interface WalkContext {
     inMaster: boolean;
@@ -558,7 +780,7 @@ function extractPptDocumentStreamText(stream: Buffer): { text: string; encrypted
         encrypted = true;
       }
 
-      if (recVer === 0x0f) {
+      if (shouldDescendServerPptRecord(recVer, recType)) {
         if (recType === PPT_REC_MAIN_MASTER) {
           offset = payloadEnd;
           continue;
@@ -566,7 +788,6 @@ function extractPptDocumentStreamText(stream: Buffer): { text: string; encrypted
         const nextCtx: WalkContext = { ...ctx };
         if (recType === PPT_REC_SLIDE_LIST_WITH_TEXT) {
           if (recInst === 1) {
-            // Master slide placeholder text
             offset = payloadEnd;
             continue;
           }
@@ -578,11 +799,11 @@ function extractPptDocumentStreamText(stream: Buffer): { text: string; encrypted
         } else if (recType === PPT_REC_SLIDE) {
           nextCtx.inSlide = true;
           nextCtx.inNotes = false;
+          slideBuckets.push([]);
+          nextCtx.currentBucketIdx = slideBuckets.length - 1;
         } else if (recType === PPT_REC_NOTES) {
           nextCtx.inNotes = true;
           nextCtx.inSlide = false;
-        } else if (recType === PPT_REC_DOCUMENT) {
-          // root container
         }
 
         walk(payloadStart, payloadEnd, depth + 1, nextCtx);
@@ -604,7 +825,7 @@ function extractPptDocumentStreamText(stream: Buffer): { text: string; encrypted
         }
 
         if (extracted) {
-          if (ctx.inSlideListSlides && ctx.currentBucketIdx >= 0) {
+          if ((ctx.inSlideListSlides || ctx.inSlide) && ctx.currentBucketIdx >= 0) {
             pushUnique(slideBuckets[ctx.currentBucketIdx], extracted);
           } else if (ctx.inNotes) {
             pushUnique(notesTexts, extracted);
@@ -618,13 +839,15 @@ function extractPptDocumentStreamText(stream: Buffer): { text: string; encrypted
     }
   };
 
-  walk(0, stream.length, 0, {
-    inMaster: false,
-    inSlideListSlides: false,
-    inNotes: false,
-    inSlide: false,
-    currentBucketIdx: -1,
-  });
+  if (slideBuckets.length === 0 && !encrypted) {
+    walk(0, stream.length, 0, {
+      inMaster: false,
+      inSlideListSlides: false,
+      inNotes: false,
+      inSlide: false,
+      currentBucketIdx: -1,
+    });
+  }
 
   const sections: string[] = [];
   slideBuckets.forEach((bucket, idx) => {
@@ -818,8 +1041,15 @@ export async function extractLegacyOfficeDocument(
     );
 
     if (pptEntry && (hintKind === 'ppt' || !wordEntry)) {
+      const currentUserEntry = container.FileIndex.find(
+        (entry) => entry.name.toLowerCase() === 'current user' && entry.content
+      );
       const pptBuf = Buffer.from(pptEntry.content);
-      const { text, encrypted } = extractPptDocumentStreamText(pptBuf);
+      const currentUserBuf =
+        currentUserEntry && currentUserEntry.content
+          ? Buffer.from(currentUserEntry.content)
+          : undefined;
+      const { text, encrypted } = extractPptDocumentStreamText(pptBuf, currentUserBuf);
       if (encrypted) {
         return {
           text: '',
@@ -828,7 +1058,48 @@ export async function extractLegacyOfficeDocument(
             'This PowerPoint (.ppt) deck is password-protected/encrypted. Remove the password or export as PDF before analyzing.',
         };
       }
-      return { text, detectedMimeType: 'application/vnd.ms-powerpoint' };
+
+      // Extract embedded slide pictures (JPEG/PNG) if text is empty so image-only .ppt slides can still be previewed/analyzed
+      let embeddedImages: Array<{ mimeType: string; data: string }> | undefined;
+      if (!text) {
+        const picturesEntry = container.FileIndex.find(
+          (entry) => entry.name.toLowerCase() === 'pictures' && entry.content
+        );
+        if (picturesEntry && picturesEntry.content) {
+          const picBuf = Buffer.from(picturesEntry.content);
+          const extracted: Array<{ mimeType: string; data: string }> = [];
+          let off = 0;
+          while (off + 8 <= picBuf.length && extracted.length < 12) {
+            const recInst = (picBuf.readUInt16LE(off) >> 4) & 0x0fff;
+            const recType = picBuf.readUInt16LE(off + 2);
+            const recLen = picBuf.readUInt32LE(off + 4);
+            if (recType < 0xf018 || recType > 0xf02b || recLen === 0 || off + 8 + recLen > picBuf.length) {
+              break;
+            }
+            const pStart = off + 8;
+            const pEnd = pStart + recLen;
+            if (recType === 0xf01d || recType === 0xf01e) {
+              const headerOffset = pStart + ((recInst & 0x01) === 1 ? 33 : 17);
+              const sig =
+                recType === 0xf01d
+                  ? Buffer.from([0xff, 0xd8, 0xff])
+                  : Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+              const sigPos = picBuf.subarray(pStart + 16, Math.min(pEnd, pStart + 48)).indexOf(sig);
+              const imgStart = sigPos >= 0 ? pStart + 16 + sigPos : headerOffset;
+              if (imgStart < pEnd && pEnd - imgStart <= 4 * 1024 * 1024) {
+                extracted.push({
+                  mimeType: recType === 0xf01d ? 'image/jpeg' : 'image/png',
+                  data: picBuf.subarray(imgStart, pEnd).toString('base64'),
+                });
+              }
+            }
+            off = pEnd;
+          }
+          if (extracted.length > 0) embeddedImages = extracted;
+        }
+      }
+
+      return { text, detectedMimeType: 'application/vnd.ms-powerpoint', embeddedImages };
     }
 
     if (wordEntry || hintKind === 'doc') {

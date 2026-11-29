@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { EASE_OUT_EXPO, SegmentedTabs } from '../components/MotionPrimitives';
+import type { PeerProfileTarget } from '../components/PeerProfileModal';
 import { UserAvatar } from '../components/UserAvatar';
 import { useAuth } from '../context/AuthContext';
 import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
@@ -38,6 +39,7 @@ interface PeersChatPageProps {
   activePeerUid?: string | null;
   onSelectPeerUid?: (peerUid: string | null) => void;
   onOpenResource?: (type: 'material' | 'pastQuestion', resourceId: string) => void;
+  onViewProfile?: (target: PeerProfileTarget) => void;
   onNavigate: (section: NavSection) => void;
 }
 
@@ -70,6 +72,7 @@ export function PeersChatPage({
   activePeerUid = null,
   onSelectPeerUid,
   onOpenResource,
+  onViewProfile,
   onNavigate,
 }: PeersChatPageProps) {
   const { user, profile } = useAuth();
@@ -600,23 +603,45 @@ export function PeersChatPage({
                     const active = selectedPeer?.uid === otherUid;
 
                     return (
-                      <button
+                      <div
                         key={conv.id}
-                        type="button"
-                        onClick={() => handleOpenConversation(conv)}
-                        className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors ${
+                        className={`flex w-full items-center gap-3 px-4 py-3.5 transition-colors ${
                           active
                             ? 'bg-indigo-50/90 dark:bg-indigo-950/45'
                             : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                         }`}
                       >
-                        <UserAvatar
-                          name={otherName}
-                          photoURL={otherPeer?.photoURL}
-                          size="md"
-                          variant={active ? 'blue' : 'slate'}
-                        />
-                        <div className="min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onViewProfile) {
+                              onViewProfile({
+                                uid: otherUid,
+                                fallbackName: otherName,
+                                fallbackPhotoURL: otherPeer?.photoURL,
+                                knownProfile: otherPeer || null,
+                                openPhotoImmediately: true,
+                              });
+                            } else {
+                              handleOpenConversation(conv);
+                            }
+                          }}
+                          className="shrink-0 rounded-full transition-transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          title={`View ${otherName}'s profile picture`}
+                          aria-label={`View ${otherName}'s profile picture`}
+                        >
+                          <UserAvatar
+                            name={otherName}
+                            photoURL={otherPeer?.photoURL}
+                            size="md"
+                            variant={active ? 'blue' : 'slate'}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenConversation(conv)}
+                          className="min-w-0 flex-1 text-left focus:outline-none"
+                        >
                           <div className="flex items-baseline justify-between gap-2">
                             <span
                               className={`truncate text-sm font-semibold ${
@@ -639,8 +664,8 @@ export function PeersChatPage({
                               {otherPeer.courses.slice(0, 3).join(' · ')}
                             </p>
                           )}
-                        </div>
-                      </button>
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -658,24 +683,46 @@ export function PeersChatPage({
                   const sharedCourses = peer.courses.filter((c) => myCourses.includes(c));
                   const isActive = selectedPeer?.uid === peer.uid;
                   return (
-                    <button
+                    <div
                       key={peer.uid}
-                      type="button"
-                      onClick={() => setActivePeer(peer)}
-                      className={`flex w-full items-start justify-between gap-3 px-4 py-3.5 text-left transition-colors ${
+                      className={`flex w-full items-start justify-between gap-3 px-4 py-3.5 transition-colors ${
                         isActive
                           ? 'bg-indigo-50/90 dark:bg-indigo-950/45'
                           : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                       }`}
                     >
-                      <div className="flex min-w-0 items-start gap-3">
-                        <UserAvatar
-                          name={peer.displayName}
-                          photoURL={peer.photoURL}
-                          size="md"
-                          variant={isActive ? 'blue' : 'slate'}
-                        />
-                        <div className="min-w-0">
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onViewProfile) {
+                              onViewProfile({
+                                uid: peer.uid,
+                                fallbackName: peer.displayName,
+                                fallbackPhotoURL: peer.photoURL,
+                                knownProfile: peer,
+                                openPhotoImmediately: true,
+                              });
+                            } else {
+                              setActivePeer(peer);
+                            }
+                          }}
+                          className="shrink-0 rounded-full transition-transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          title={`View ${peer.displayName}'s profile picture`}
+                          aria-label={`View ${peer.displayName}'s profile picture`}
+                        >
+                          <UserAvatar
+                            name={peer.displayName}
+                            photoURL={peer.photoURL}
+                            size="md"
+                            variant={isActive ? 'blue' : 'slate'}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActivePeer(peer)}
+                          className="min-w-0 flex-1 text-left focus:outline-none"
+                        >
                           <p
                             className={`truncate text-sm font-semibold ${
                               isActive
@@ -699,19 +746,21 @@ export function PeersChatPage({
                               Shared: {sharedCourses.join(', ')}
                             </p>
                           )}
-                        </div>
+                        </button>
                       </div>
 
-                      <span
+                      <button
+                        type="button"
+                        onClick={() => setActivePeer(peer)}
                         className={`mt-1 shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
                           isActive
                             ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
                         }`}
                       >
                         Open DM
-                      </span>
-                    </button>
+                      </button>
+                    </div>
                   );
                 })}
               </div>
@@ -750,27 +799,49 @@ export function PeersChatPage({
                     </p>
                     <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
                       {suggestedPeers.map((peer) => (
-                        <button
+                        <div
                           key={peer.uid}
-                          type="button"
-                          onClick={() => setActivePeer(peer)}
-                          className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 text-left transition-all hover:border-indigo-300 hover:bg-indigo-50/60 dark:border-slate-800 dark:bg-slate-950/70 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/35"
+                          className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 transition-all hover:border-indigo-300 hover:bg-indigo-50/60 dark:border-slate-800 dark:bg-slate-950/70 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/35"
                         >
-                          <UserAvatar
-                            name={peer.displayName}
-                            photoURL={peer.photoURL}
-                            size="sm"
-                            variant="blue"
-                          />
-                          <div className="min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onViewProfile) {
+                                onViewProfile({
+                                  uid: peer.uid,
+                                  fallbackName: peer.displayName,
+                                  fallbackPhotoURL: peer.photoURL,
+                                  knownProfile: peer,
+                                  openPhotoImmediately: true,
+                                });
+                              } else {
+                                setActivePeer(peer);
+                              }
+                            }}
+                            className="shrink-0 rounded-full transition-transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            title={`View ${peer.displayName}'s profile picture`}
+                            aria-label={`View ${peer.displayName}'s profile picture`}
+                          >
+                            <UserAvatar
+                              name={peer.displayName}
+                              photoURL={peer.photoURL}
+                              size="sm"
+                              variant="blue"
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActivePeer(peer)}
+                            className="min-w-0 flex-1 text-left focus:outline-none"
+                          >
                             <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
                               {peer.displayName}
                             </p>
                             <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
                               {peer.courses.slice(0, 2).join(', ') || peer.program}
                             </p>
-                          </div>
-                        </button>
+                          </button>
+                        </div>
                       ))}
                     </div>
                   </div>
@@ -793,14 +864,50 @@ export function PeersChatPage({
                       <ArrowLeft className="h-4 w-4" />
                     </button>
 
-                    <UserAvatar
-                      name={selectedPeer.displayName}
-                      photoURL={selectedPeer.photoURL}
-                      size="md"
-                      variant="blue"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onViewProfile) {
+                          onViewProfile({
+                            uid: selectedPeer.uid,
+                            fallbackName: selectedPeer.displayName,
+                            fallbackPhotoURL: selectedPeer.photoURL,
+                            knownProfile: selectedPeer,
+                            openPhotoImmediately: true,
+                          });
+                        } else {
+                          setShowPeerInfo((v) => !v);
+                        }
+                      }}
+                      className="shrink-0 rounded-full transition-transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      title="View profile picture"
+                      aria-label={`View ${selectedPeer.displayName}'s profile picture`}
+                    >
+                      <UserAvatar
+                        name={selectedPeer.displayName}
+                        photoURL={selectedPeer.photoURL}
+                        size="md"
+                        variant="blue"
+                      />
+                    </button>
 
-                    <div className="min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onViewProfile) {
+                          onViewProfile({
+                            uid: selectedPeer.uid,
+                            fallbackName: selectedPeer.displayName,
+                            fallbackPhotoURL: selectedPeer.photoURL,
+                            knownProfile: selectedPeer,
+                          });
+                        } else {
+                          setShowPeerInfo((v) => !v);
+                        }
+                      }}
+                      className="min-w-0 text-left hover:opacity-85 focus:outline-none"
+                      title="View full profile"
+                    >
                       <h2 className="truncate font-display text-sm font-bold text-slate-900 dark:text-slate-100">
                         {selectedPeer.displayName}
                       </h2>
@@ -810,13 +917,25 @@ export function PeersChatPage({
                         {activeSharedCourses.length > 0
                           ? ` · Shared: ${activeSharedCourses.join(', ')}`
                           : ''}
+                        {onViewProfile ? ' · Tap to view profile' : ''}
                       </p>
-                    </div>
+                    </button>
                   </div>
 
                   <button
                     type="button"
-                    onClick={() => setShowPeerInfo((v) => !v)}
+                    onClick={() => {
+                      if (onViewProfile) {
+                        onViewProfile({
+                          uid: selectedPeer.uid,
+                          fallbackName: selectedPeer.displayName,
+                          fallbackPhotoURL: selectedPeer.photoURL,
+                          knownProfile: selectedPeer,
+                        });
+                      } else {
+                        setShowPeerInfo((v) => !v);
+                      }
+                    }}
                     className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                       showPeerInfo
                         ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-950/60 dark:text-indigo-300'
@@ -824,7 +943,7 @@ export function PeersChatPage({
                     }`}
                   >
                     <Info className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Peer Info</span>
+                    <span className="hidden sm:inline">{onViewProfile ? 'View Profile' : 'Peer Info'}</span>
                   </button>
                 </div>
 

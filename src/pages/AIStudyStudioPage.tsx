@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   Download,
+  Eye,
   FileText,
   History,
   Layers,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { MarkdownView } from '../components/MarkdownView';
+import { MaterialViewerModal } from '../components/MaterialAttachmentViewer';
 import { AiErrorBanner, EASE_OUT_EXPO, SegmentedTabs } from '../components/MotionPrimitives';
 import { useAuth } from '../context/AuthContext';
 import { useAiStudioQueue, type AiStudioJobResult, type AiStudioMode, type AiStudioQueueItem } from '../lib/aiQueue';
@@ -79,6 +81,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
   const [fileDataUrl, setFileDataUrl] = useState('');
   const [fileMimeType, setFileMimeType] = useState('');
   const [fileSizeBytes, setFileSizeBytes] = useState(0);
+  const [showMaterialViewer, setShowMaterialViewer] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Summary state
@@ -633,13 +636,25 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
               Source Material
             </h2>
             {(title || courseCode || contentText || fileName) && (
-              <button
-                type="button"
-                onClick={handleClearAllSource}
-                className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-              >
-                Clear Source
-              </button>
+              <div className="flex items-center gap-3">
+                {hasValidSourceInput && (
+                  <button
+                    type="button"
+                    onClick={() => setShowMaterialViewer(true)}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    View Material
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleClearAllSource}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                >
+                  Clear Source
+                </button>
+              </div>
             )}
           </div>
 
@@ -756,14 +771,25 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={handleClearFile}
-                  className="shrink-0 rounded p-0.5 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
-                  title="Remove attached file"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowMaterialViewer(true)}
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-900/60"
+                    title="View uploaded material"
+                  >
+                    <Eye className="h-3 w-3" />
+                    View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearFile}
+                    className="rounded p-0.5 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+                    title="Remove attached file"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1689,6 +1715,19 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
           )}
         </div>
       </div>
+
+      <MaterialViewerModal
+        open={showMaterialViewer}
+        onClose={() => setShowMaterialViewer(false)}
+        title={title || fileName || 'Study Material'}
+        courseCode={courseCode}
+        dataUrl={fileDataUrl}
+        fileMimeType={fileMimeType}
+        fileName={fileName}
+        fileSizeBytes={fileSizeBytes}
+        contentText={isSyntheticPlaceholder(contentText) ? '' : contentText}
+        readOnlyPdf
+      />
     </div>
   );
 }

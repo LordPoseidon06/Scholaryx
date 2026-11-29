@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, onSnapshot, orderBy, query, serverTimestamp, where } from 'firebase/firestore';
-import { Bookmark, Check, Download, FileText, MessageSquare, Plus, Search, Share2, Sparkles, Trash2, Upload, UserPlus, X } from 'lucide-react';
+import { Bookmark, Check, Download, Eye, EyeOff, FileText, MessageSquare, Plus, Search, Share2, Sparkles, Trash2, Upload, UserPlus, X } from 'lucide-react';
 import { LecturerAcknowledgement } from '../components/LecturerAcknowledgement';
 import { MarkdownView } from '../components/MarkdownView';
+import { MaterialAttachmentViewer, MaterialViewerModal } from '../components/MaterialAttachmentViewer';
 import { AiErrorBanner, ModalShell, SegmentedTabs } from '../components/MotionPrimitives';
-import { PdfAnnotator } from '../components/PdfAnnotator';
 import { ShareToPeerModal } from '../components/ShareToPeerModal';
+import type { PeerProfileTarget } from '../components/PeerProfileModal';
 import { useAuth } from '../context/AuthContext';
 import { useBookmarks } from '../lib/bookmarks';
 import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
@@ -30,6 +31,7 @@ interface PastQuestionsPageProps {
   initialQuestionId?: string | null;
   onClearInitialQuestion?: () => void;
   onMessageAuthor?: (authorUid: string) => void;
+  onViewProfile?: (target: PeerProfileTarget) => void;
   onSendToAIStudio: (prefill: StudioPrefill) => void;
 }
 
@@ -37,6 +39,7 @@ export function PastQuestionsPage({
   initialQuestionId,
   onClearInitialQuestion,
   onMessageAuthor,
+  onViewProfile,
   onSendToAIStudio,
 }: PastQuestionsPageProps) {
   const { user, profile, updateProfileData } = useAuth();
@@ -71,6 +74,8 @@ export function PastQuestionsPage({
   const [selected, setSelected] = useState<PastQuestion | null>(null);
   const [loadedFileDataUrl, setLoadedFileDataUrl] = useState('');
   const [loadingAttachment, setLoadingAttachment] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [attachmentRetryNonce, setAttachmentRetryNonce] = useState(0);
   const [showSolution, setShowSolution] = useState(false);
   const [aiExplanation, setAiExplanation] = useState<string | null>(null);
   const [explaining, setExplaining] = useState(false);
@@ -79,6 +84,15 @@ export function PastQuestionsPage({
   const [newComment, setNewComment] = useState('');
   const [postingComment, setPostingComment] = useState(false);
   const [shareTarget, setShareTarget] = useState<PastQuestion | null>(null);
+  const [showAttachmentPreview, setShowAttachmentPreview] = useState(true);
+  const [fullscreenViewerOpen, setFullscreenViewerOpen] = useState(false);
+  const [directReaderOnly, setDirectReaderOnly] = useState(false);
+
+  useEffect(() => {
+    if (selected) {
+      setShowAttachmentPreview(true);
+    }
+  }, [selected?.id]);
 
   useEffect(() => {
     if (profile?.university && !university) {
@@ -123,10 +137,12 @@ export function PastQuestionsPage({
       setComments([]);
       setLoadedFileDataUrl('');
       setLoadingAttachment(false);
+      setAttachmentError(null);
       return;
     }
 
     let cancelled = false;
+    setAttachmentError(null);
     if (selected.fileDataUrl) {
       setLoadedFileDataUrl(selected.fileDataUrl);
       setLoadingAttachment(false);
@@ -141,7 +157,19 @@ export function PastQuestionsPage({
         authorId: selected.authorId,
       })
         .then((url) => {
-          if (!cancelled) setLoadedFileDataUrl(url);
+          if (!cancelled) {
+            setLoadedFileDataUrl(url);
+            if (!url) {
+              setAttachmentError('Could not load the file chunks from storage. Please try again.');
+            }
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setAttachmentError(
+              'Unable to load this attachment right now (database read limit or connection drop).'
+            );
+          }
         })
         .finally(() => {
           if (!cancelled) setLoadingAttachment(false);
@@ -166,7 +194,7 @@ export function PastQuestionsPage({
       cancelled = true;
       unsub();
     };
-  }, [selected, user?.uid]);
+  }, [selected, user?.uid, attachmentRetryNonce]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -475,12 +503,25 @@ export function PastQuestionsPage({
                   </span>
                 </div>
 
-                <h3 className="mt-2 font-display text-base font-semibold text-slate-900 line-clamp-2 dark:text-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelected(pq);
+                    setShowSolution(false);
+                    setAiExplanation(null);
+                    setExplainError(null);
+                    setDirectReaderOnly(false);
+                    setFullscreenViewerOpen(false);
+                  }}
+                  className="mt-2 block text-left font-display text-base font-semibold text-slate-900 line-clamp-2 hover:text-blue-700 dark:text-slate-100 dark:hover:text-blue-400"
+                >
                   {pq.title}
-                </h3>
+                </button>
                 <p className="mt-1 text-xs text-slate-500 truncate dark:text-slate-400">
                   {pq.courseTitle}
                   {pq.university ? ` · ${pq.university}` : ''}
+                  {pq.fileName ? ` · ${pq.fileName}` : ''}
+                  {pq.fileSizeBytes ? ` (${formatFileSize(pq.fileSizeBytes)})` : ''}
                 </p>
 
                 <p className="mt-3 text-xs leading-relaxed text-slate-600 line-clamp-3 dark:text-slate-300">
@@ -489,9 +530,28 @@ export function PastQuestionsPage({
               </div>
 
               <div className="mt-5 flex items-center justify-between gap-2 border-t border-slate-100 pt-3.5 dark:border-slate-800">
-                <span className="truncate text-xs text-slate-500 dark:text-slate-400">
-                  By {pq.authorName} · {formatTimestamp(pq.createdAt)}
-                </span>
+                <div className="min-w-0 truncate text-xs text-slate-500 dark:text-slate-400">
+                  By{' '}
+                  {onViewProfile ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onViewProfile({
+                          uid: pq.authorId,
+                          fallbackName: pq.authorName,
+                          fallbackUniversity: pq.university,
+                        })
+                      }
+                      className="font-medium text-slate-700 hover:text-blue-700 hover:underline dark:text-slate-300 dark:hover:text-blue-400"
+                    >
+                      {pq.authorName}
+                    </button>
+                  ) : (
+                    <span>{pq.authorName}</span>
+                  )}
+                  {' · '}
+                  <span>{formatTimestamp(pq.createdAt)}</span>
+                </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
@@ -521,10 +581,27 @@ export function PastQuestionsPage({
                       setShowSolution(false);
                       setAiExplanation(null);
                       setExplainError(null);
+                      setDirectReaderOnly(true);
+                      setFullscreenViewerOpen(true);
                     }}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
                   >
-                    Open Paper
+                    <Eye className="h-3.5 w-3.5" />
+                    Read
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelected(pq);
+                      setShowSolution(false);
+                      setAiExplanation(null);
+                      setExplainError(null);
+                      setDirectReaderOnly(false);
+                      setFullscreenViewerOpen(false);
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    Study &amp; AI
                   </button>
                 </div>
               </div>
@@ -740,11 +817,26 @@ export function PastQuestionsPage({
               dataUrl: loadedFileDataUrl,
             })
         );
+        const hasAttachment = Boolean(
+          selected &&
+            (selected.fileName ||
+              selected.fileDataUrl ||
+              (selected.fileChunkCount && selected.fileChunkCount > 0) ||
+              loadedFileDataUrl)
+        );
+        const isSyntheticAttachmentText = Boolean(
+          hasAttachment &&
+            selected?.questionText?.trim().startsWith('Attached file:')
+        );
         return (
       <ModalShell
-        open={Boolean(selected)}
-        onClose={() => setSelected(null)}
-        maxWidthClass={isPdfDoc ? 'max-w-5xl' : 'max-w-3xl'}
+        open={Boolean(selected) && !fullscreenViewerOpen}
+        onClose={() => {
+          setFullscreenViewerOpen(false);
+          setDirectReaderOnly(false);
+          setSelected(null);
+        }}
+        maxWidthClass={hasAttachment ? 'max-w-6xl' : 'max-w-3xl'}
       >
         {selected && (
           <div className="max-h-[92vh] w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
@@ -765,7 +857,24 @@ export function PastQuestionsPage({
                   {selected.title}
                 </h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Uploaded by {selected.authorName}
+                  Uploaded by{' '}
+                  {onViewProfile ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onViewProfile({
+                          uid: selected.authorId,
+                          fallbackName: selected.authorName,
+                          fallbackUniversity: selected.university,
+                        })
+                      }
+                      className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      {selected.authorName}
+                    </button>
+                  ) : (
+                    <span>{selected.authorName}</span>
+                  )}
                   {selected.university ? ` · ${selected.university}` : ''}
                 </p>
               </div>
@@ -833,6 +942,34 @@ export function PastQuestionsPage({
                 Share with Peer
               </button>
 
+              {hasAttachment && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirectReaderOnly(false);
+                      setFullscreenViewerOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 whitespace-nowrap"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    Read Full Screen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAttachmentPreview((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+                      showAttachmentPreview
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-200'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    {showAttachmentPreview ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    {showAttachmentPreview ? 'Hide File Preview' : 'Show File Preview'}
+                  </button>
+                </>
+              )}
+
               {loadedFileDataUrl && (
                 <a
                   href={loadedFileDataUrl}
@@ -885,30 +1022,45 @@ export function PastQuestionsPage({
 
             {/* Question Content */}
             <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-5 dark:border-slate-800 dark:bg-slate-950">
-              <MarkdownView content={selected.questionText} />
+              {!isSyntheticAttachmentText && <MarkdownView content={selected.questionText} />}
 
-              {loadingAttachment && (
-                <p className="mt-4 text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Loading attachment ({selected.fileName || 'file'})...
-                </p>
+              {hasAttachment &&
+                showAttachmentPreview &&
+                (loadedFileDataUrl || loadingAttachment || attachmentError || (!isSyntheticAttachmentText && Boolean(selected.questionText?.trim()))) && (
+                <div className={isSyntheticAttachmentText ? '' : 'mt-4'}>
+                  <MaterialAttachmentViewer
+                    dataUrl={loadedFileDataUrl}
+                    fileMimeType={selected.fileMimeType}
+                    fileName={selected.fileName}
+                    fileSizeBytes={selected.fileSizeBytes}
+                    contentText={isSyntheticAttachmentText ? '' : selected.questionText}
+                    materialId={selected.id}
+                    readOnlyPdf
+                    loadingAttachment={loadingAttachment}
+                    attachmentError={attachmentError}
+                    onRetryAttachment={() => setAttachmentRetryNonce((n) => n + 1)}
+                    onExpandModal={() => {
+                      setDirectReaderOnly(false);
+                      setFullscreenViewerOpen(true);
+                    }}
+                  />
+                </div>
               )}
 
-              {loadedFileDataUrl && selected.fileMimeType?.startsWith('image/') && (
-                <img
-                  src={loadedFileDataUrl}
-                  alt={selected.fileName || 'Past exam attachment'}
-                  referrerPolicy="no-referrer"
-                  className="mt-4 max-h-96 rounded-lg border border-slate-200 object-contain dark:border-slate-800"
-                />
-              )}
-
-              {loadedFileDataUrl && isPdfDoc && (
-                <PdfAnnotator
-                  dataUrl={loadedFileDataUrl}
-                  materialId={selected.id}
-                  fileName={selected.fileName}
-                  readOnly
-                />
+              {hasAttachment && !showAttachmentPreview && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-slate-300 bg-white/80 px-4 py-3 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300">
+                  <span>
+                    Attached file hidden ({selected.fileName || (isPdfDoc ? 'PDF paper' : 'Attachment')}).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAttachmentPreview(true)}
+                    className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    View Uploaded Paper
+                  </button>
+                </div>
               )}
             </div>
 
@@ -998,7 +1150,22 @@ export function PastQuestionsPage({
                 {comments.map((c) => (
                   <div key={c.id} className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-800 dark:bg-slate-950">
                     <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">{c.authorName}</span>
+                      {onViewProfile ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onViewProfile({
+                              uid: c.authorId,
+                              fallbackName: c.authorName,
+                            })
+                          }
+                          className="font-semibold text-slate-800 hover:text-indigo-600 hover:underline dark:text-slate-200 dark:hover:text-indigo-400"
+                        >
+                          {c.authorName}
+                        </button>
+                      ) : (
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">{c.authorName}</span>
+                      )}
                       <span>{formatTimestamp(c.createdAt)}</span>
                     </div>
                     <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">{c.body}</p>
@@ -1028,6 +1195,50 @@ export function PastQuestionsPage({
       </ModalShell>
         );
       })()}
+
+      {selected && (
+        <MaterialViewerModal
+          open={fullscreenViewerOpen}
+          onClose={() => {
+            setFullscreenViewerOpen(false);
+            if (directReaderOnly) {
+              setDirectReaderOnly(false);
+              setSelected(null);
+            }
+          }}
+          title={selected.title}
+          courseCode={selected.courseCode}
+          authorName={selected.authorName}
+          onAuthorClick={
+            onViewProfile
+              ? () =>
+                  onViewProfile({
+                    uid: selected.authorId,
+                    fallbackName: selected.authorName,
+                    fallbackUniversity: selected.university,
+                  })
+              : undefined
+          }
+          onOpenStudyTools={
+            directReaderOnly
+              ? () => {
+                  setDirectReaderOnly(false);
+                  setFullscreenViewerOpen(false);
+                }
+              : undefined
+          }
+          dataUrl={loadedFileDataUrl}
+          fileMimeType={selected.fileMimeType}
+          fileName={selected.fileName}
+          fileSizeBytes={selected.fileSizeBytes}
+          contentText={selected.questionText?.trim().startsWith('Attached file:') ? '' : selected.questionText}
+          materialId={selected.id}
+          readOnlyPdf
+          loadingAttachment={loadingAttachment}
+          attachmentError={attachmentError}
+          onRetryAttachment={() => setAttachmentRetryNonce((n) => n + 1)}
+        />
+      )}
 
       <ShareToPeerModal
         resource={

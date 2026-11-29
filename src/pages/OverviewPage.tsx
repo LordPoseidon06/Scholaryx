@@ -23,9 +23,10 @@ import type { CalendarEvent, Enrollment, NavSection, PastQuestion, StudyLog, Stu
 
 interface OverviewPageProps {
   onNavigate: (section: NavSection) => void;
+  onOpenMaterial?: (materialId: string) => void;
 }
 
-export function OverviewPage({ onNavigate }: OverviewPageProps) {
+export function OverviewPage({ onNavigate, onOpenMaterial }: OverviewPageProps) {
   const { user, profile } = useAuth();
   const [tasks, setTasks] = useState<StudyTask[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
@@ -597,7 +598,7 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
                   <button
                     key={mat.id}
                     type="button"
-                    onClick={() => onNavigate('materials')}
+                    onClick={() => (onOpenMaterial ? onOpenMaterial(mat.id) : onNavigate('materials'))}
                     className="flex w-full items-center justify-between gap-3 py-3 text-left transition-colors hover:opacity-80"
                   >
                     <div className="min-w-0">

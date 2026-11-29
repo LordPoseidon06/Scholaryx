@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, onSnapshot, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
-import { BookOpen, Bookmark, Check, Download, ExternalLink, MessageSquare, Plus, Search, Share2, Sparkles, Trash2, Upload, UserPlus, X } from 'lucide-react';
+import { BookOpen, Bookmark, Check, Download, ExternalLink, Eye, EyeOff, MessageSquare, Plus, Search, Share2, Sparkles, Trash2, Upload, UserPlus, X } from 'lucide-react';
 import { LecturerAcknowledgement } from '../components/LecturerAcknowledgement';
 import { MarkdownView } from '../components/MarkdownView';
+import { MaterialAttachmentViewer, MaterialViewerModal } from '../components/MaterialAttachmentViewer';
 import { AiErrorBanner, ModalShell, SegmentedTabs } from '../components/MotionPrimitives';
-import { PdfAnnotator } from '../components/PdfAnnotator';
 import { ShareToPeerModal } from '../components/ShareToPeerModal';
+import type { PeerProfileTarget } from '../components/PeerProfileModal';
 import { useAuth } from '../context/AuthContext';
 import { useBookmarks } from '../lib/bookmarks';
 import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
@@ -19,6 +20,7 @@ interface StudyMaterialsPageProps {
   initialMaterialId?: string | null;
   onClearInitialMaterial?: () => void;
   onMessageAuthor?: (authorUid: string) => void;
+  onViewProfile?: (target: PeerProfileTarget) => void;
   onSendToAIStudio: (prefill: StudioPrefill) => void;
 }
 
@@ -26,6 +28,7 @@ export function StudyMaterialsPage({
   initialMaterialId,
   onClearInitialMaterial,
   onMessageAuthor,
+  onViewProfile,
   onSendToAIStudio,
 }: StudyMaterialsPageProps) {
   const { user, profile, updateProfileData } = useAuth();
@@ -60,10 +63,21 @@ export function StudyMaterialsPage({
   const [selected, setSelected] = useState<StudyMaterial | null>(null);
   const [loadedFileDataUrl, setLoadedFileDataUrl] = useState('');
   const [loadingAttachment, setLoadingAttachment] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [attachmentRetryNonce, setAttachmentRetryNonce] = useState(0);
   const [summarizing, setSummarizing] = useState(false);
   const [previewSummary, setPreviewSummary] = useState<string | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [shareTarget, setShareTarget] = useState<StudyMaterial | null>(null);
+  const [showAttachmentPreview, setShowAttachmentPreview] = useState(true);
+  const [fullscreenViewerOpen, setFullscreenViewerOpen] = useState(false);
+  const [directReaderOnly, setDirectReaderOnly] = useState(false);
+
+  useEffect(() => {
+    if (selected) {
+      setShowAttachmentPreview(true);
+    }
+  }, [selected?.id]);
 
   useEffect(() => {
     if (!user) return;
@@ -112,9 +126,11 @@ export function StudyMaterialsPage({
     if (!selected) {
       setLoadedFileDataUrl('');
       setLoadingAttachment(false);
+      setAttachmentError(null);
       return;
     }
     let cancelled = false;
+    setAttachmentError(null);
     if (selected.fileDataUrl) {
       setLoadedFileDataUrl(selected.fileDataUrl);
       setLoadingAttachment(false);
@@ -129,7 +145,19 @@ export function StudyMaterialsPage({
         authorId: selected.authorId,
       })
         .then((url) => {
-          if (!cancelled) setLoadedFileDataUrl(url);
+          if (!cancelled) {
+            setLoadedFileDataUrl(url);
+            if (!url) {
+              setAttachmentError('Could not load the file chunks from storage. Please try again.');
+            }
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setAttachmentError(
+              'Unable to load this attachment right now (database read limit or connection drop).'
+            );
+          }
         })
         .finally(() => {
           if (!cancelled) setLoadingAttachment(false);
@@ -141,7 +169,7 @@ export function StudyMaterialsPage({
     return () => {
       cancelled = true;
     };
-  }, [selected, user?.uid]);
+  }, [selected, user?.uid, attachmentRetryNonce]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -458,11 +486,23 @@ export function StudyMaterialsPage({
                   </span>
                 </div>
 
-                <h3 className="mt-2 font-display text-base font-semibold text-slate-900 line-clamp-2 dark:text-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelected(mat);
+                    setPreviewSummary(mat.aiSummary || null);
+                    setSummaryError(null);
+                    setDirectReaderOnly(false);
+                    setFullscreenViewerOpen(false);
+                  }}
+                  className="mt-2 block text-left font-display text-base font-semibold text-slate-900 line-clamp-2 hover:text-blue-700 dark:text-slate-100 dark:hover:text-blue-400"
+                >
                   {mat.title}
-                </h3>
+                </button>
                 <p className="mt-1 text-xs text-slate-500 truncate dark:text-slate-400">
                   {mat.courseTitle}
+                  {mat.fileName ? ` · ${mat.fileName}` : ''}
+                  {mat.fileSizeBytes ? ` (${formatFileSize(mat.fileSizeBytes)})` : ''}
                 </p>
 
                 <p className="mt-3 text-xs leading-relaxed text-slate-600 line-clamp-3 dark:text-slate-300">
@@ -471,9 +511,21 @@ export function StudyMaterialsPage({
               </div>
 
               <div className="mt-5 flex items-center justify-between gap-2 border-t border-slate-100 pt-3.5 dark:border-slate-800">
-                <span className="truncate text-xs text-slate-500 dark:text-slate-400">
-                  {mat.authorName} · {formatTimestamp(mat.createdAt)}
-                </span>
+                <div className="min-w-0 truncate text-xs text-slate-500 dark:text-slate-400">
+                  {onViewProfile ? (
+                    <button
+                      type="button"
+                      onClick={() => onViewProfile({ uid: mat.authorId, fallbackName: mat.authorName })}
+                      className="font-medium text-slate-700 hover:text-blue-700 hover:underline dark:text-slate-300 dark:hover:text-blue-400"
+                    >
+                      {mat.authorName}
+                    </button>
+                  ) : (
+                    <span>{mat.authorName}</span>
+                  )}
+                  {' · '}
+                  <span>{formatTimestamp(mat.createdAt)}</span>
+                </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
@@ -502,8 +554,24 @@ export function StudyMaterialsPage({
                       setSelected(mat);
                       setPreviewSummary(mat.aiSummary || null);
                       setSummaryError(null);
+                      setDirectReaderOnly(true);
+                      setFullscreenViewerOpen(true);
                     }}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    Read
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelected(mat);
+                      setPreviewSummary(mat.aiSummary || null);
+                      setSummaryError(null);
+                      setDirectReaderOnly(false);
+                      setFullscreenViewerOpen(false);
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     Study &amp; AI
                   </button>
@@ -717,15 +785,27 @@ export function StudyMaterialsPage({
               dataUrl: loadedFileDataUrl,
             })
         );
-        const isSyntheticUploadPlaceholder =
-          isPdfDoc &&
-          Boolean(selected?.contentText?.trim().startsWith('Uploaded resource:'));
+        const hasAttachment = Boolean(
+          selected &&
+            (selected.fileName ||
+              selected.fileDataUrl ||
+              (selected.fileChunkCount && selected.fileChunkCount > 0) ||
+              loadedFileDataUrl)
+        );
+        const isSyntheticUploadPlaceholder = Boolean(
+          hasAttachment &&
+            selected?.contentText?.trim().startsWith('Uploaded resource:')
+        );
 
         return (
           <ModalShell
-            open={Boolean(selected)}
-            onClose={() => setSelected(null)}
-            maxWidthClass={isPdfDoc ? 'max-w-6xl' : 'max-w-3xl'}
+            open={Boolean(selected) && !fullscreenViewerOpen}
+            onClose={() => {
+              setFullscreenViewerOpen(false);
+              setDirectReaderOnly(false);
+              setSelected(null);
+            }}
+            maxWidthClass={hasAttachment ? 'max-w-6xl' : 'max-w-3xl'}
           >
             {selected && (
           <div className="max-h-[92vh] w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
@@ -744,7 +824,24 @@ export function StudyMaterialsPage({
                   {selected.title}
                 </h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Uploaded by {selected.authorName} · {formatTimestamp(selected.createdAt)}
+                  Uploaded by{' '}
+                  {onViewProfile ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onViewProfile({
+                          uid: selected.authorId,
+                          fallbackName: selected.authorName,
+                        })
+                      }
+                      className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      {selected.authorName}
+                    </button>
+                  ) : (
+                    <span>{selected.authorName}</span>
+                  )}{' '}
+                  · {formatTimestamp(selected.createdAt)}
                 </p>
               </div>
               <button
@@ -828,6 +925,34 @@ export function StudyMaterialsPage({
                 <Share2 className="h-3.5 w-3.5" />
                 Share
               </button>
+
+              {hasAttachment && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirectReaderOnly(false);
+                      setFullscreenViewerOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 whitespace-nowrap"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    Read Full Screen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAttachmentPreview((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+                      showAttachmentPreview
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-200'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    {showAttachmentPreview ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    {showAttachmentPreview ? 'Hide File Preview' : 'Show File Preview'}
+                  </button>
+                </>
+              )}
 
               {loadedFileDataUrl && (
                 <a
@@ -949,28 +1074,42 @@ export function StudyMaterialsPage({
             <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-5 dark:border-slate-800 dark:bg-slate-950">
               {!isSyntheticUploadPlaceholder && <MarkdownView content={selected.contentText} />}
 
-              {loadingAttachment && (
-                <p className="mt-4 text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Loading attachment ({selected.fileName || 'file'})...
-                </p>
-              )}
-
-              {loadedFileDataUrl && selected.fileMimeType?.startsWith('image/') && (
-                <img
-                  src={loadedFileDataUrl}
-                  alt={selected.fileName || 'Study slide attachment'}
-                  referrerPolicy="no-referrer"
-                  className="mt-4 max-h-96 rounded-lg border border-slate-200 object-contain dark:border-slate-800"
-                />
-              )}
-
-              {loadedFileDataUrl && isPdfDoc && (
+              {hasAttachment &&
+                showAttachmentPreview &&
+                (loadedFileDataUrl || loadingAttachment || attachmentError || (!isSyntheticUploadPlaceholder && Boolean(selected.contentText?.trim()))) && (
                 <div className={isSyntheticUploadPlaceholder ? '' : 'mt-4'}>
-                  <PdfAnnotator
+                  <MaterialAttachmentViewer
                     dataUrl={loadedFileDataUrl}
-                    materialId={selected.id}
+                    fileMimeType={selected.fileMimeType}
                     fileName={selected.fileName}
+                    fileSizeBytes={selected.fileSizeBytes}
+                    contentText={isSyntheticUploadPlaceholder ? '' : selected.contentText}
+                    materialId={selected.id}
+                    readOnlyPdf={false}
+                    loadingAttachment={loadingAttachment}
+                    attachmentError={attachmentError}
+                    onRetryAttachment={() => setAttachmentRetryNonce((n) => n + 1)}
+                    onExpandModal={() => {
+                      setDirectReaderOnly(false);
+                      setFullscreenViewerOpen(true);
+                    }}
                   />
+                </div>
+              )}
+
+              {hasAttachment && !showAttachmentPreview && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-slate-300 bg-white/80 px-4 py-3 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300">
+                  <span>
+                    Attached file hidden ({selected.fileName || (isPdfDoc ? 'PDF document' : 'Study attachment')}).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAttachmentPreview(true)}
+                    className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    View Uploaded Material
+                  </button>
                 </div>
               )}
             </div>
@@ -983,6 +1122,50 @@ export function StudyMaterialsPage({
       </ModalShell>
         );
       })()}
+
+      {selected && (
+        <MaterialViewerModal
+          open={fullscreenViewerOpen}
+          onClose={() => {
+            setFullscreenViewerOpen(false);
+            if (directReaderOnly) {
+              setDirectReaderOnly(false);
+              setSelected(null);
+            }
+          }}
+          title={selected.title}
+          courseCode={selected.courseCode}
+          authorName={selected.authorName}
+          onAuthorClick={
+            onViewProfile
+              ? () => {
+                  onViewProfile({
+                    uid: selected.authorId,
+                    fallbackName: selected.authorName,
+                  });
+                }
+              : undefined
+          }
+          onOpenStudyTools={
+            directReaderOnly
+              ? () => {
+                  setDirectReaderOnly(false);
+                  setFullscreenViewerOpen(false);
+                }
+              : undefined
+          }
+          dataUrl={loadedFileDataUrl}
+          fileMimeType={selected.fileMimeType}
+          fileName={selected.fileName}
+          fileSizeBytes={selected.fileSizeBytes}
+          contentText={selected.contentText?.trim().startsWith('Uploaded resource:') ? '' : selected.contentText}
+          materialId={selected.id}
+          readOnlyPdf={false}
+          loadingAttachment={loadingAttachment}
+          attachmentError={attachmentError}
+          onRetryAttachment={() => setAttachmentRetryNonce((n) => n + 1)}
+        />
+      )}
 
       <ShareToPeerModal
         resource={

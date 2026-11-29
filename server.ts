@@ -8,6 +8,7 @@ import {
   processQuiz,
   processSummarize,
 } from './api/_aiService.js';
+import { processExtractPreview } from './api/_extractService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,6 +40,11 @@ async function startServer() {
 
   app.post('/api/ai/explain', async (req, res) => {
     const result = await processExplain(req.body || {});
+    res.status(result.status).json(result.data);
+  });
+
+  app.post('/api/extract', async (req, res) => {
+    const result = await processExtractPreview(req.body || {});
     res.status(result.status).json(result.data);
   });
 

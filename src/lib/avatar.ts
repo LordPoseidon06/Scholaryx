@@ -39,8 +39,8 @@ export async function compressProfileImage(file: File): Promise<string> {
     const sx = Math.floor((sourceWidth - cropSize) / 2);
     const sy = Math.floor((sourceHeight - cropSize) / 2);
 
-    const dimensions = [256, 192, 144];
-    const qualities = [0.85, 0.72, 0.58];
+    const dimensions = [512, 384, 256, 192, 144];
+    const qualities = [0.86, 0.74, 0.6];
 
     for (const targetSize of dimensions) {
       const canvas = document.createElement('canvas');
