@@ -1244,6 +1244,130 @@ export async function processExplain(body: Record<string, unknown>): Promise<AiH
   }
 }
 
+const VALID_SOLVE_STYLES = new Set(['step-by-step', 'exam-rubric', 'concise']);
+
+export async function processSolve(body: Record<string, unknown>): Promise<AiHandlerResult> {
+  let uploadedFileName: string | undefined;
+  let aiClient: GoogleGenAI | null = null;
+  try {
+    const {
+      courseCode,
+      title,
+      contentText,
+      questionText,
+      fileDataUrl,
+      fileMimeType,
+      fileName,
+      specificQuestion,
+      solveStyle,
+    } = body as {
+      courseCode?: string;
+      title?: string;
+      contentText?: string;
+      questionText?: string;
+      fileDataUrl?: string;
+      fileMimeType?: string;
+      fileName?: string;
+      specificQuestion?: string;
+      solveStyle?: string;
+    };
+
+    const safeCourse = typeof courseCode === 'string' ? courseCode.trim().slice(0, 24) : '';
+    const safeTitle = typeof title === 'string' ? title.trim().slice(0, 180) : '';
+    const safeSpecific =
+      typeof specificQuestion === 'string' ? specificQuestion.trim().slice(0, 500) : '';
+    const safeStyle =
+      typeof solveStyle === 'string' && VALID_SOLVE_STYLES.has(solveStyle)
+        ? solveStyle
+        : 'step-by-step';
+    const rawText =
+      typeof contentText === 'string' && contentText.trim()
+        ? contentText
+        : typeof questionText === 'string'
+        ? questionText
+        : '';
+
+    const ai = getGeminiClient();
+    aiClient = ai;
+    const prepared = await prepareMaterialInput(ai, {
+      contentText: rawText,
+      fileDataUrl,
+      fileMimeType,
+      fileName,
+    });
+    uploadedFileName = prepared.uploadedFileName;
+
+    if (prepared.unsupportedReason) {
+      return { status: 400, data: { error: prepared.unsupportedReason } };
+    }
+    if (!prepared.textContent && prepared.mediaParts.length === 0) {
+      return {
+        status: 400,
+        data: {
+          error:
+            'Provide question text or attach a supported file (.pdf, .doc/.docx, .ppt/.pptx, .txt, .md, or image) to solve.',
+        },
+      };
+    }
+
+    const styleGuidance =
+      safeStyle === 'exam-rubric'
+        ? 'Format the output like an official university Examiner Marking Scheme: for every question and sub-part (a), (b), (c)..., show the worked solution steps with clear mark-allocation checkpoints (e.g., [Method], [Substitution], [Final Answer]) and common pitfalls examiners penalize.'
+        : safeStyle === 'concise'
+        ? 'Keep each solution focused and fast to verify: state the question/part, give the final answer clearly up front, and list the essential formulas, equations, or reasoning steps concisely.'
+        : 'Provide complete, easy-to-follow Step-by-Step Worked Solutions: for every question and sub-part (a), (b), (c)..., state the question clearly, list given values/assumptions and governing theorems or formulas, show every intermediate calculation or logical step explicitly, and box/bold the Final Answer.';
+
+    const scopeInstruction = safeSpecific
+      ? `Target focus requested by student: "${safeSpecific}". Solve this specific question, section, or sub-part completely using the full uploaded material as context.`
+      : 'Identify and solve EVERY question, problem, exercise, or sub-part present in the uploaded material or past paper in order. If the material contains lecture notes/slides with embedded practice problems or tutorial questions, solve every question found. If the material contains only theory/lecture content with no explicit questions printed, state that briefly at the top and create and solve 4 representative exam-style worked problems grounded strictly in the material.';
+
+    const promptText = [
+      safeCourse ? `Course: ${safeCourse}` : '',
+      safeTitle ? `Material / Past Paper: ${safeTitle}` : '',
+      scopeInstruction,
+      styleGuidance,
+      'Formatting rules:',
+      '- Use clean Markdown headings (`## Question 1`, `### Part (a)`, etc.) and bullet lists or tables where helpful.',
+      '- For multiple-choice questions, state the correct option letter/text, prove why it is correct, and briefly note why key distractors are wrong.',
+      '- Format all mathematics using readable plain text and Unicode symbols (×, ÷, ≤, ≥, ≈, ≠, √, ∑, ∫, →, ⇒, x², nᵢ, π, θ, Δ) instead of raw LaTeX delimiters like $$...$$ or \\frac{}{}.',
+      '- Double-check every arithmetic step, sign, unit, and code trace before writing.',
+      prepared.textContent
+        ? `\nUploaded Material / Questions Content:\n${prepared.textContent.slice(0, 65000)}`
+        : '\nRead and solve the questions directly from the attached document or image.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const parts: GeminiContentPart[] = [...prepared.mediaParts, { text: promptText }];
+
+    const response = await generateWithRetryAndFallback(ai, {
+      contents: { parts },
+      thinkingLevel: safeStyle === 'concise' ? 'medium' : 'high',
+      timeoutMs: 32_000,
+      maxTotalMs: 56_000,
+      config: {
+        systemInstruction:
+          'You are an expert university lecturer, problem-solver, and chief exam marker. Solve questions from past papers, problem sets, lecture slides, and uploaded images with complete accuracy. Verify every calculation, proof, unit, and logical step before writing your final answer.',
+      },
+    });
+
+    const solution = (response.text || '').trim();
+    if (!solution) {
+      return { status: 502, data: { error: 'Empty response received from AI.' } };
+    }
+
+    return { status: 200, data: { solution } };
+  } catch (error) {
+    console.error('AI solve error:', error);
+    const parsed = parseApiError(error);
+    return { status: parsed.status, data: { error: parsed.message } };
+  } finally {
+    if (uploadedFileName && aiClient) {
+      await aiClient.files.delete({ name: uploadedFileName }).catch(() => {});
+    }
+  }
+}
+
 async function readJsonBody(req: NodeReqLike): Promise<Record<string, unknown>> {
   if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
     return req.body as Record<string, unknown>;

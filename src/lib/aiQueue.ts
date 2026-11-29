@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GeneratedFlashcard, GeneratedQuizQuestion } from '../types';
 import { classifyAiError, parseAiResponse } from './utils';
 
-export type AiStudioMode = 'summary' | 'quiz' | 'flashcards';
+export type AiStudioMode = 'summary' | 'solve' | 'quiz' | 'flashcards';
 
 export type AiQueueItemStatus =
   | 'running'
@@ -18,6 +18,8 @@ export interface AiStudioJobPayload {
   fileMimeType?: string;
   fileName?: string;
   focusMode?: 'standard' | 'exam' | 'brief';
+  specificQuestion?: string;
+  solveStyle?: 'step-by-step' | 'exam-rubric' | 'concise';
   questionCount?: number;
   difficulty?: string;
   cardCount?: number;
@@ -41,6 +43,7 @@ export interface AiStudioQueueItem {
 
 export type AiStudioJobResult =
   | { mode: 'summary'; summary: string }
+  | { mode: 'solve'; solution: string }
   | { mode: 'quiz'; quizTitle: string; questions: GeneratedQuizQuestion[] }
   | { mode: 'flashcards'; cards: GeneratedFlashcard[] };
 
@@ -142,6 +145,27 @@ async function executeAiStudioJob(
     const data = await parseAiResponse<{ summary?: string }>(res, 'Summarization failed.');
     if (!data.summary) throw new Error('AI returned an empty summary.');
     return { mode: 'summary', summary: data.summary };
+  }
+
+  if (mode === 'solve') {
+    const res = await fetch('/api/ai/solve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify({
+        title: payload.title,
+        courseCode: payload.courseCode,
+        contentText: payload.contentText,
+        fileDataUrl: payload.fileDataUrl,
+        fileMimeType: payload.fileMimeType,
+        fileName: payload.fileName,
+        specificQuestion: payload.specificQuestion || '',
+        solveStyle: payload.solveStyle || 'step-by-step',
+      }),
+    });
+    const data = await parseAiResponse<{ solution?: string }>(res, 'Question solving failed.');
+    if (!data.solution) throw new Error('AI returned an empty solution.');
+    return { mode: 'solve', solution: data.solution };
   }
 
   if (mode === 'quiz') {

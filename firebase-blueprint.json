@@ -615,6 +615,14 @@
           "type": "string",
           "maxLength": 300
         },
+        "lastSenderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lastSenderName": {
+          "type": "string",
+          "maxLength": 120
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -666,12 +674,60 @@
           "type": "string",
           "maxLength": 24
         },
+        "attachmentName": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "attachmentMimeType": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "attachmentDataUrl": {
+          "type": "string",
+          "maxLength": 700000
+        },
+        "attachmentSizeBytes": {
+          "type": "integer"
+        },
+        "attachmentChunkCount": {
+          "type": "integer"
+        },
+        "attachmentText": {
+          "type": "string",
+          "maxLength": 50000
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
         }
       },
       "required": ["senderId", "senderName", "participantIds", "text", "createdAt"]
+    },
+    "MessageFileChunk": {
+      "title": "MessageFileChunk",
+      "description": "Chunked base64 Data URL segment for large files sent directly in a peer-to-peer DM.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantIds": {
+          "type": "array",
+          "description": "Bounded copy of the 2 conversation participant UIDs for secure list enforcement."
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 650000
+        }
+      },
+      "required": ["senderId", "participantIds", "chunkIndex", "data"]
     },
     "FileChunk": {
       "title": "FileChunk",
@@ -770,6 +826,316 @@
         }
       },
       "required": ["announcementTitle", "announcementBody", "announcementTone", "isActive", "updatedBy", "updatedAt"]
+    },
+    "StudyGroup": {
+      "title": "StudyGroup",
+      "description": "Private course study group visible only to its members, with shared tasks and real-time group chat.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        },
+        "courseCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "courseTitle": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "creatorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 28,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "memberIds": {
+          "type": "array",
+          "description": "Bounded list of current group member UIDs (max 50)."
+        },
+        "lastMessage": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "lastSenderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lastSenderName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "courseCode", "creatorId", "creatorName", "inviteCode", "memberIds", "createdAt", "updatedAt"]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Private invite-code lookup record allowing invited students to join a member-only study group without listing all groups.",
+      "type": "object",
+      "properties": {
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 28,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "courseCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        },
+        "creatorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["inviteCode", "groupId", "courseCode", "groupName", "creatorId", "isActive", "createdAt"]
+    },
+    "StudyGroupMember": {
+      "title": "StudyGroupMember",
+      "description": "Member profile record inside a private study group.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "role": {
+          "type": "string",
+          "enum": ["creator", "member"]
+        },
+        "inviteCodeUsed": {
+          "type": "string",
+          "maxLength": 28
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "joinedAt"]
+    },
+    "StudyGroupTask": {
+      "title": "StudyGroupTask",
+      "description": "Collaborative task item shared among members of a study group.",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["todo", "in_progress", "done"]
+        },
+        "dueDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "assigneeId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "assigneeName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["groupId", "title", "priority", "status", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "StudyGroupMessage": {
+      "title": "StudyGroupMessage",
+      "description": "Message, attachment, or shared study resource inside a member-only study group chat.",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "senderPhotoURL": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "sharedResourceType": {
+          "type": "string",
+          "enum": ["material", "pastQuestion"]
+        },
+        "sharedResourceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sharedResourceTitle": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "sharedResourceCourse": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "attachmentName": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "attachmentMimeType": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "attachmentDataUrl": {
+          "type": "string",
+          "maxLength": 700000
+        },
+        "attachmentSizeBytes": {
+          "type": "integer"
+        },
+        "attachmentChunkCount": {
+          "type": "integer"
+        },
+        "attachmentText": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["groupId", "senderId", "senderName", "text", "createdAt"]
+    },
+    "GroupMessageFileChunk": {
+      "title": "GroupMessageFileChunk",
+      "description": "Chunked base64 Data URL segment for large files shared inside a study group chat.",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 650000
+        }
+      },
+      "required": ["groupId", "senderId", "chunkIndex", "data"]
     }
   },
   "firestore": {
@@ -831,7 +1197,11 @@
     },
     "/conversations/{conversationId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
-      "description": "Messages and shared study resources inside a conversation."
+      "description": "Messages, direct file attachments, and shared study resources inside a conversation."
+    },
+    "/conversations/{conversationId}/messages/{messageId}/fileChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MessageFileChunk" },
+      "description": "Chunked attachment data for large files sent directly in peer DMs."
     },
     "/blockedUsers/{userId}": {
       "schema": { "$ref": "#/entities/BlockedUser" },
@@ -840,6 +1210,30 @@
     "/appConfig/{configId}": {
       "schema": { "$ref": "#/entities/PlatformConfig" },
       "description": "Administrator-controlled workspace announcements."
+    },
+    "/studyGroups/{groupId}": {
+      "schema": { "$ref": "#/entities/StudyGroup" },
+      "description": "Member-only course study groups."
+    },
+    "/groupInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/GroupInvite" },
+      "description": "Invite code lookups for joining a private study group."
+    },
+    "/studyGroups/{groupId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/StudyGroupMember" },
+      "description": "Member roster inside a study group."
+    },
+    "/studyGroups/{groupId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/StudyGroupTask" },
+      "description": "Collaborative tasks inside a study group."
+    },
+    "/studyGroups/{groupId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/StudyGroupMessage" },
+      "description": "Real-time group chat messages inside a study group."
+    },
+    "/studyGroups/{groupId}/messages/{messageId}/fileChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/GroupMessageFileChunk" },
+      "description": "Chunked attachment data for large files sent in a study group chat."
     }
   }
 }

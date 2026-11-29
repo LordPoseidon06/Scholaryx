@@ -1,17 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Check, Link2, Moon, Plus, Save, Sun, Trash2, X } from 'lucide-react';
+import { Bell, Camera, Check, Link2, Moon, Plus, Save, Sun, Trash2, Volume2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { EASE_OUT_EXPO } from '../components/MotionPrimitives';
 import { ProfilePhotoLightbox } from '../components/PeerProfileModal';
 import { SearchableSelectCombobox } from '../components/SearchableSelectCombobox';
 import { UserAvatar } from '../components/UserAvatar';
 import { useAuth } from '../context/AuthContext';
+import { useNotifications } from '../context/NotificationsContext';
 import { GHANA_PROGRAMS, GHANA_UNIVERSITIES } from '../data/ghanaAcademics';
 import { compressProfileImage, isSafeAvatarUrl } from '../lib/avatar';
 import { normalizeCourseCode } from '../lib/utils';
 
 export function ProfilePage() {
   const { user, profile, updateProfileData, sendPasswordReset, theme, toggleTheme } = useAuth();
+  const {
+    preferences: notifPrefs,
+    permission: notifPermission,
+    updatePreferences: updateNotifPrefs,
+    requestBrowserPermission,
+    sendTestNotification,
+  } = useNotifications();
+  const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
+  const [testingNotif, setTestingNotif] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [university, setUniversity] = useState('');
   const [program, setProgram] = useState('');
@@ -545,6 +555,172 @@ export function ProfilePage() {
           )}
         </AnimatePresence>
       </form>
+
+      {/* Notifications & Study Reminders Settings */}
+      <section className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
+              <Bell className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                Notifications &amp; Study Reminders
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Control browser alerts, sound chimes, and advance reminders for tasks, exams, activities, and classmate messages.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {notifPermission === 'default' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await requestBrowserPermission();
+                  setNotifFeedback(
+                    res === 'granted'
+                      ? 'Browser desktop alerts enabled.'
+                      : res === 'denied'
+                      ? 'Browser notifications blocked in site settings. In-app reminders still work.'
+                      : 'In-app reminders & sound chimes are active.'
+                  );
+                }}
+                className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
+              >
+                Enable Browser Alerts
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={testingNotif}
+              onClick={async () => {
+                setTestingNotif(true);
+                setNotifFeedback(null);
+                try {
+                  const res = await sendTestNotification();
+                  setNotifFeedback(
+                    res.browserSent
+                      ? 'Test desktop notification and in-app alert sent.'
+                      : res.reason || 'Test in-app alert sent.'
+                  );
+                } finally {
+                  setTestingNotif(false);
+                }
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              {testingNotif ? 'Sending...' : 'Send Test Notification'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Timed Event Reminder Lead Time
+            </label>
+            <select
+              value={notifPrefs.eventMinutesBefore}
+              onChange={(e) =>
+                updateNotifPrefs({ eventMinutesBefore: Number(e.target.value) as 15 | 30 | 60 })
+              }
+              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            >
+              <option value={15}>15 minutes before activity / exam</option>
+              <option value={30}>30 minutes before activity / exam</option>
+              <option value={60}>1 hour before activity / exam</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Upcoming Task &amp; Exam Lookahead
+            </label>
+            <select
+              value={notifPrefs.leadDays}
+              onChange={(e) =>
+                updateNotifPrefs({ leadDays: Number(e.target.value) as 1 | 2 | 3 })
+              }
+              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            >
+              <option value={1}>1 day ahead</option>
+              <option value={2}>2 days ahead</option>
+              <option value={3}>3 days ahead</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 border-t border-slate-200 pt-4 sm:grid-cols-2 dark:border-slate-800">
+          {[
+            {
+              key: 'browserAlerts' as const,
+              label: 'Browser Desktop Alerts',
+              desc:
+                notifPermission === 'granted'
+                  ? 'Permission granted in this browser.'
+                  : notifPermission === 'denied'
+                  ? 'Blocked in browser settings (in-app alerts remain active).'
+                  : notifPermission === 'unsupported'
+                  ? 'Unsupported in this browser (in-app alerts remain active).'
+                  : 'Click "Enable Browser Alerts" above to allow desktop popups.',
+            },
+            {
+              key: 'soundEnabled' as const,
+              label: 'Soft Alert Chime',
+              desc: 'Play a gentle chime when new reminders or messages arrive.',
+            },
+            {
+              key: 'tasksEnabled' as const,
+              label: 'Study Task Reminders',
+              desc: 'Alert on overdue tasks, tasks due today, and upcoming due dates.',
+            },
+            {
+              key: 'eventsEnabled' as const,
+              label: 'Calendar Activities & Exams',
+              desc: 'Remind before scheduled lectures, study sessions, assignments, and exams.',
+            },
+            {
+              key: 'messagesEnabled' as const,
+              label: 'Direct & Study Group Messages',
+              desc: 'Notify when a classmate or study group sends a new message outside your active chat.',
+            },
+            {
+              key: 'focusEnabled' as const,
+              label: 'Focus Timer Completion',
+              desc: 'Notify and chime when your Pomodoro study session finishes.',
+            },
+          ].map((opt) => (
+            <label
+              key={opt.key}
+              className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 transition-colors hover:bg-slate-100/70 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:bg-slate-800/40"
+            >
+              <input
+                type="checkbox"
+                checked={notifPrefs[opt.key]}
+                onChange={(e) => updateNotifPrefs({ [opt.key]: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-600"
+              />
+              <div className="min-w-0">
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {opt.key === 'soundEnabled' && <Volume2 className="h-3.5 w-3.5 text-indigo-500" />}
+                  <span>{opt.label}</span>
+                </p>
+                <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                  {opt.desc}
+                </p>
+              </div>
+            </label>
+          ))}
+        </div>
+
+        {notifFeedback && (
+          <p className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+            {notifFeedback}
+          </p>
+        )}
+      </section>
 
       <ProfilePhotoLightbox
         open={photoPreviewOpen}

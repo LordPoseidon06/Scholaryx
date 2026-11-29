@@ -12,6 +12,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 28 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -43,10 +47,23 @@ service cloud.firestore {
       return isSignedIn() && !exists(/databases/$(database)/documents/blockedUsers/$(request.auth.uid));
     }
 
+    function isGroupMember(groupId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/studyGroups/$(groupId))
+        && request.auth.uid in get(/databases/$(database)/documents/studyGroups/$(groupId)).data.memberIds;
+    }
+
     function isValidStringList(arr, maxLen, maxItemLen) {
       return arr is list
         && arr.size() <= maxLen
         && (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= maxItemLen));
+    }
+
+    function isValidMemberList(arr) {
+      return arr is list
+        && arr.size() >= 1
+        && arr.size() <= 50
+        && isValidId(arr[0]);
     }
 
     function isValidPhotoUrl(val) {
@@ -256,7 +273,7 @@ service cloud.firestore {
 
     function isValidConversation(data) {
       return data.keys().hasAll(['participantIds', 'participantNames', 'lastMessage', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['participantIds', 'participantNames', 'lastMessage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['participantIds', 'participantNames', 'lastMessage', 'lastSenderId', 'lastSenderName', 'createdAt', 'updatedAt'])
         && data.participantIds is list && data.participantIds.size() == 2
         && isValidId(data.participantIds[0]) && isValidId(data.participantIds[1])
         && data.participantIds[0] != data.participantIds[1]
@@ -264,23 +281,131 @@ service cloud.firestore {
         && data.participantNames[0] is string && data.participantNames[0].size() <= 120
         && data.participantNames[1] is string && data.participantNames[1].size() <= 120
         && data.lastMessage is string && data.lastMessage.size() <= 300
+        && (!('lastSenderId' in data) || isValidId(data.lastSenderId))
+        && (!('lastSenderName' in data) || (data.lastSenderName is string && data.lastSenderName.size() <= 120))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidChatMessage(data) {
       return data.keys().hasAll(['senderId', 'senderName', 'participantIds', 'text', 'createdAt'])
-        && data.keys().hasOnly(['senderId', 'senderName', 'participantIds', 'text', 'sharedResourceType', 'sharedResourceId', 'sharedResourceTitle', 'sharedResourceCourse', 'createdAt'])
+        && data.keys().hasOnly(['senderId', 'senderName', 'participantIds', 'text', 'sharedResourceType', 'sharedResourceId', 'sharedResourceTitle', 'sharedResourceCourse', 'attachmentName', 'attachmentMimeType', 'attachmentDataUrl', 'attachmentSizeBytes', 'attachmentChunkCount', 'attachmentText', 'createdAt'])
         && isValidId(data.senderId)
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
         && data.participantIds is list && data.participantIds.size() == 2
         && isValidId(data.participantIds[0]) && isValidId(data.participantIds[1])
+        && data.participantIds[0] != data.participantIds[1]
         && data.text is string && data.text.size() <= 4000
         && (!('sharedResourceType' in data) || data.sharedResourceType in ['material', 'pastQuestion'])
         && (!('sharedResourceId' in data) || isValidId(data.sharedResourceId))
         && (!('sharedResourceTitle' in data) || (data.sharedResourceTitle is string && data.sharedResourceTitle.size() <= 180))
         && (!('sharedResourceCourse' in data) || (data.sharedResourceCourse is string && data.sharedResourceCourse.size() <= 24))
+        && (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() >= 1 && data.attachmentName.size() <= 180))
+        && (!('attachmentMimeType' in data) || (data.attachmentMimeType is string && data.attachmentMimeType.size() >= 1 && data.attachmentMimeType.size() <= 100))
+        && (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 700000 && data.attachmentDataUrl.matches('^data:[^,]*;base64,[A-Za-z0-9+/=]+$')))
+        && (!('attachmentSizeBytes' in data) || (data.attachmentSizeBytes is int && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 104857600))
+        && (!('attachmentChunkCount' in data) || (data.attachmentChunkCount is int && data.attachmentChunkCount >= 0 && data.attachmentChunkCount <= 250))
+        && (!('attachmentText' in data) || (data.attachmentText is string && data.attachmentText.size() <= 50000))
         && data.createdAt is timestamp;
+    }
+
+    function isValidMessageFileChunk(data) {
+      return data.keys().hasAll(['senderId', 'participantIds', 'chunkIndex', 'data'])
+        && data.keys().hasOnly(['senderId', 'participantIds', 'chunkIndex', 'data'])
+        && isValidId(data.senderId)
+        && data.participantIds is list && data.participantIds.size() == 2
+        && isValidId(data.participantIds[0]) && isValidId(data.participantIds[1])
+        && data.participantIds[0] != data.participantIds[1]
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 250
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 650000;
+    }
+
+    function isValidStudyGroup(data) {
+      return data.keys().hasAll(['name', 'courseCode', 'creatorId', 'creatorName', 'inviteCode', 'memberIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'courseCode', 'courseTitle', 'description', 'creatorId', 'creatorName', 'inviteCode', 'memberIds', 'lastMessage', 'lastSenderId', 'lastSenderName', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 100
+        && data.courseCode is string && data.courseCode.size() >= 2 && data.courseCode.size() <= 24
+        && (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() <= 150))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && isValidId(data.creatorId)
+        && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 120
+        && isValidInviteCode(data.inviteCode)
+        && isValidMemberList(data.memberIds)
+        && (!('lastMessage' in data) || (data.lastMessage is string && data.lastMessage.size() <= 300))
+        && (!('lastSenderId' in data) || isValidId(data.lastSenderId))
+        && (!('lastSenderName' in data) || (data.lastSenderName is string && data.lastSenderName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupInvite(data) {
+      return data.keys().hasAll(['inviteCode', 'groupId', 'courseCode', 'groupName', 'creatorId', 'isActive', 'createdAt'])
+        && data.keys().hasOnly(['inviteCode', 'groupId', 'courseCode', 'groupName', 'creatorId', 'isActive', 'createdAt'])
+        && isValidInviteCode(data.inviteCode)
+        && isValidId(data.groupId)
+        && data.courseCode is string && data.courseCode.size() >= 2 && data.courseCode.size() <= 24
+        && data.groupName is string && data.groupName.size() >= 3 && data.groupName.size() <= 100
+        && isValidId(data.creatorId)
+        && data.isActive is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStudyGroupMember(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'inviteCodeUsed', 'joinedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || isValidPhotoUrl(data.photoURL))
+        && data.role in ['creator', 'member']
+        && (!('inviteCodeUsed' in data) || isValidInviteCode(data.inviteCodeUsed))
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidStudyGroupTask(data) {
+      return data.keys().hasAll(['groupId', 'title', 'priority', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['groupId', 'title', 'priority', 'status', 'dueDate', 'assigneeId', 'assigneeName', 'notes', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && isValidId(data.groupId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.priority in ['low', 'medium', 'high']
+        && data.status in ['todo', 'in_progress', 'done']
+        && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 20))
+        && (!('assigneeId' in data) || (data.assigneeId is string && data.assigneeId.size() <= 128 && (data.assigneeId == '' || isValidId(data.assigneeId))))
+        && (!('assigneeName' in data) || (data.assigneeName is string && data.assigneeName.size() <= 120))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1500))
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyGroupMessage(data) {
+      return data.keys().hasAll(['groupId', 'senderId', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['groupId', 'senderId', 'senderName', 'senderPhotoURL', 'text', 'sharedResourceType', 'sharedResourceId', 'sharedResourceTitle', 'sharedResourceCourse', 'attachmentName', 'attachmentMimeType', 'attachmentDataUrl', 'attachmentSizeBytes', 'attachmentChunkCount', 'attachmentText', 'createdAt'])
+        && isValidId(data.groupId)
+        && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && (!('senderPhotoURL' in data) || isValidPhotoUrl(data.senderPhotoURL))
+        && data.text is string && data.text.size() <= 4000
+        && (!('sharedResourceType' in data) || data.sharedResourceType in ['material', 'pastQuestion'])
+        && (!('sharedResourceId' in data) || isValidId(data.sharedResourceId))
+        && (!('sharedResourceTitle' in data) || (data.sharedResourceTitle is string && data.sharedResourceTitle.size() <= 180))
+        && (!('sharedResourceCourse' in data) || (data.sharedResourceCourse is string && data.sharedResourceCourse.size() <= 24))
+        && (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() >= 1 && data.attachmentName.size() <= 180))
+        && (!('attachmentMimeType' in data) || (data.attachmentMimeType is string && data.attachmentMimeType.size() >= 1 && data.attachmentMimeType.size() <= 100))
+        && (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 700000 && data.attachmentDataUrl.matches('^data:[^,]*;base64,[A-Za-z0-9+/=]+$')))
+        && (!('attachmentSizeBytes' in data) || (data.attachmentSizeBytes is int && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 104857600))
+        && (!('attachmentChunkCount' in data) || (data.attachmentChunkCount is int && data.attachmentChunkCount >= 0 && data.attachmentChunkCount <= 250))
+        && (!('attachmentText' in data) || (data.attachmentText is string && data.attachmentText.size() <= 50000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGroupMessageFileChunk(data) {
+      return data.keys().hasAll(['groupId', 'senderId', 'chunkIndex', 'data'])
+        && data.keys().hasOnly(['groupId', 'senderId', 'chunkIndex', 'data'])
+        && isValidId(data.groupId)
+        && isValidId(data.senderId)
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 250
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 650000;
     }
 
     function isValidBlockedUser(data) {
@@ -599,6 +724,7 @@ service cloud.firestore {
       allow create: if isValidId(conversationId) && isVerified() && isNotBlocked()
         && isValidConversation(incoming())
         && request.auth.uid in incoming().participantIds
+        && (!('lastSenderId' in incoming()) || incoming().lastSenderId == request.auth.uid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(conversationId) && (isAdmin() || (isVerified() && isNotBlocked() && request.auth.uid in existing().participantIds))
@@ -607,7 +733,11 @@ service cloud.firestore {
         && incoming().participantNames == existing().participantNames
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'updatedAt']);
+        && (!('lastSenderId' in incoming()) || incoming().lastSenderId == request.auth.uid)
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'lastSenderName', 'updatedAt'])
+        );
       allow delete: if isValidId(conversationId) && isAdmin();
 
       match /messages/{messageId} {
@@ -622,6 +752,182 @@ service cloud.firestore {
           && incoming().participantIds == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds;
         allow update: if false;
         allow delete: if isValidId(conversationId) && isValidId(messageId) && (isAdmin() || (isVerified() && isNotBlocked() && existing().senderId == request.auth.uid));
+
+        match /fileChunks/{chunkId} {
+          allow get: if isValidId(conversationId) && isValidId(messageId) && isValidId(chunkId) && isSignedIn()
+            && (isAdmin() || (isNotBlocked() && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds));
+          allow list: if isAdmin() || (isSignedIn() && request.auth.uid in resource.data.participantIds);
+          allow create: if isValidId(conversationId) && isValidId(messageId) && isValidId(chunkId) && isVerified() && isNotBlocked()
+            && isValidMessageFileChunk(incoming())
+            && incoming().senderId == request.auth.uid
+            && get(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(messageId)).data.senderId == request.auth.uid
+            && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(messageId)).data.participantIds
+            && incoming().participantIds == get(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(messageId)).data.participantIds;
+          allow update: if false;
+          allow delete: if isValidId(conversationId) && isValidId(messageId) && isValidId(chunkId)
+            && (isAdmin() || (isVerified() && isNotBlocked() && existing().senderId == request.auth.uid));
+        }
+      }
+    }
+
+    // 6. Member-Only Course Study Groups & Invite Lookup
+    match /groupInvites/{inviteCode} {
+      allow get: if isValidInviteCode(inviteCode) && isSignedIn() && (isAdmin() || isNotBlocked());
+      allow list: if isAdmin();
+      allow create: if isValidInviteCode(inviteCode) && isVerified() && isNotBlocked()
+        && isValidGroupInvite(incoming())
+        && incoming().inviteCode == inviteCode
+        && incoming().creatorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && getAfter(/databases/$(database)/documents/studyGroups/$(incoming().groupId)).data.inviteCode == inviteCode
+        && getAfter(/databases/$(database)/documents/studyGroups/$(incoming().groupId)).data.creatorId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isValidInviteCode(inviteCode)
+        && (isAdmin() || (isVerified() && isNotBlocked() && existing().creatorId == request.auth.uid));
+    }
+
+    match /studyGroups/{groupId} {
+      allow get: if isValidId(groupId) && isSignedIn()
+        && (isAdmin() || (isNotBlocked() && request.auth.uid in existing().memberIds));
+      allow list: if isAdmin() || (isSignedIn() && request.auth.uid in resource.data.memberIds);
+      allow create: if isValidId(groupId) && isVerified() && isNotBlocked()
+        && isValidStudyGroup(incoming())
+        && incoming().creatorId == request.auth.uid
+        && incoming().memberIds.size() == 1
+        && incoming().memberIds[0] == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/groupInvites/$(incoming().inviteCode))
+        && existsAfter(/databases/$(database)/documents/studyGroups/$(groupId)/members/$(request.auth.uid));
+      allow update: if isValidId(groupId) && isVerified() && isNotBlocked()
+        && isValidStudyGroup(incoming())
+        && incoming().creatorId == existing().creatorId
+        && incoming().creatorName == existing().creatorName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (existing().creatorId == request.auth.uid
+              && incoming().creatorId in incoming().memberIds
+              && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'courseCode', 'courseTitle', 'description', 'inviteCode', 'memberIds', 'updatedAt']))
+          || (request.auth.uid in existing().memberIds
+              && incoming().memberIds == existing().memberIds
+              && incoming().inviteCode == existing().inviteCode
+              && incoming().lastSenderId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'lastSenderName', 'updatedAt']))
+          || (!(request.auth.uid in existing().memberIds)
+              && incoming().memberIds.size() == existing().memberIds.size() + 1
+              && incoming().memberIds.hasAll(existing().memberIds)
+              && request.auth.uid in incoming().memberIds
+              && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+              && exists(/databases/$(database)/documents/groupInvites/$(existing().inviteCode))
+              && get(/databases/$(database)/documents/groupInvites/$(existing().inviteCode)).data.isActive == true
+              && get(/databases/$(database)/documents/groupInvites/$(existing().inviteCode)).data.groupId == groupId
+              && getAfter(/databases/$(database)/documents/studyGroups/$(groupId)/members/$(request.auth.uid)).data.inviteCodeUsed == existing().inviteCode)
+          || (request.auth.uid in existing().memberIds
+              && request.auth.uid != existing().creatorId
+              && !(request.auth.uid in incoming().memberIds)
+              && incoming().memberIds.size() == existing().memberIds.size() - 1
+              && existing().memberIds.hasAll(incoming().memberIds)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt']))
+        );
+      allow delete: if isValidId(groupId)
+        && (isAdmin() || (isVerified() && isNotBlocked() && existing().creatorId == request.auth.uid));
+
+      match /members/{memberId} {
+        allow get: if isValidId(groupId) && isValidId(memberId) && isSignedIn()
+          && (isAdmin() || (isNotBlocked() && isGroupMember(groupId)));
+        allow list: if isAdmin() || isGroupMember(groupId);
+        allow create: if isValidId(groupId) && isValidId(memberId) && isVerified() && isNotBlocked()
+          && isValidStudyGroupMember(incoming())
+          && memberId == request.auth.uid
+          && incoming().uid == request.auth.uid
+          && incoming().joinedAt == request.time
+          && (
+            (incoming().role == 'creator'
+              && getAfter(/databases/$(database)/documents/studyGroups/$(groupId)).data.creatorId == request.auth.uid)
+            || (incoming().role == 'member'
+              && 'inviteCodeUsed' in incoming()
+              && exists(/databases/$(database)/documents/groupInvites/$(incoming().inviteCodeUsed))
+              && get(/databases/$(database)/documents/groupInvites/$(incoming().inviteCodeUsed)).data.isActive == true
+              && get(/databases/$(database)/documents/groupInvites/$(incoming().inviteCodeUsed)).data.groupId == groupId
+              && request.auth.uid in getAfter(/databases/$(database)/documents/studyGroups/$(groupId)).data.memberIds)
+          );
+        allow update: if isValidId(groupId) && isValidId(memberId) && isVerified() && isNotBlocked()
+          && memberId == request.auth.uid
+          && isGroupMember(groupId)
+          && isValidStudyGroupMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL']);
+        allow delete: if isValidId(groupId) && isValidId(memberId)
+          && (isAdmin() || (isVerified() && isNotBlocked()
+              && (memberId == request.auth.uid
+                  || get(/databases/$(database)/documents/studyGroups/$(groupId)).data.creatorId == request.auth.uid)));
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isValidId(groupId) && isValidId(taskId) && isSignedIn()
+          && (isAdmin() || (isNotBlocked() && isGroupMember(groupId)));
+        allow list: if isAdmin() || isGroupMember(groupId);
+        allow create: if isValidId(groupId) && isValidId(taskId) && isVerified() && isNotBlocked()
+          && isGroupMember(groupId)
+          && isValidStudyGroupTask(incoming())
+          && incoming().groupId == groupId
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(groupId) && isValidId(taskId) && isVerified() && isNotBlocked()
+          && isGroupMember(groupId)
+          && isValidStudyGroupTask(incoming())
+          && incoming().groupId == existing().groupId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdByName == existing().createdByName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'priority', 'status', 'dueDate', 'assigneeId', 'assigneeName', 'notes', 'updatedAt'])
+          );
+        allow delete: if isValidId(groupId) && isValidId(taskId)
+          && (isAdmin() || (isVerified() && isNotBlocked() && isGroupMember(groupId)
+              && (existing().createdBy == request.auth.uid
+                  || get(/databases/$(database)/documents/studyGroups/$(groupId)).data.creatorId == request.auth.uid)));
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidId(groupId) && isValidId(messageId) && isSignedIn()
+          && (isAdmin() || (isNotBlocked() && isGroupMember(groupId)));
+        allow list: if isAdmin() || isGroupMember(groupId);
+        allow create: if isValidId(groupId) && isValidId(messageId) && isVerified() && isNotBlocked()
+          && isGroupMember(groupId)
+          && isValidStudyGroupMessage(incoming())
+          && incoming().groupId == groupId
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(groupId) && isValidId(messageId)
+          && (isAdmin() || (isVerified() && isNotBlocked() && isGroupMember(groupId)
+              && (existing().senderId == request.auth.uid
+                  || get(/databases/$(database)/documents/studyGroups/$(groupId)).data.creatorId == request.auth.uid)));
+
+        match /fileChunks/{chunkId} {
+          allow get: if isValidId(groupId) && isValidId(messageId) && isValidId(chunkId) && isSignedIn()
+            && (isAdmin() || (isNotBlocked() && isGroupMember(groupId)));
+          allow list: if isAdmin() || isGroupMember(groupId);
+          allow create: if isValidId(groupId) && isValidId(messageId) && isValidId(chunkId) && isVerified() && isNotBlocked()
+            && isGroupMember(groupId)
+            && isValidGroupMessageFileChunk(incoming())
+            && incoming().groupId == groupId
+            && incoming().senderId == request.auth.uid
+            && get(/databases/$(database)/documents/studyGroups/$(groupId)/messages/$(messageId)).data.senderId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(groupId) && isValidId(messageId) && isValidId(chunkId)
+            && (isAdmin() || (isVerified() && isNotBlocked() && isGroupMember(groupId)
+                && (existing().senderId == request.auth.uid
+                    || get(/databases/$(database)/documents/studyGroups/$(groupId)).data.creatorId == request.auth.uid)));
+        }
       }
     }
   }

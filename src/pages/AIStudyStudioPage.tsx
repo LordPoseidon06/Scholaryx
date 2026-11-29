@@ -70,7 +70,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
   const [materials, setMaterials] = useState<StudyMaterial[]>([]);
   const [pastQuestions, setPastQuestions] = useState<PastQuestion[]>([]);
   const [savedQuizzes, setSavedQuizzes] = useState<QuizAttempt[]>([]);
-  const [mode, setMode] = useState<'summary' | 'quiz' | 'flashcards'>('summary');
+  const [mode, setMode] = useState<'summary' | 'solve' | 'quiz' | 'flashcards'>('summary');
 
   const [selectedSourceKey, setSelectedSourceKey] = useState('');
   const [loadingSource, setLoadingSource] = useState(false);
@@ -90,6 +90,13 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [savingMaterial, setSavingMaterial] = useState(false);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
+
+  // Question Solver state
+  const [solveStyle, setSolveStyle] = useState<'step-by-step' | 'exam-rubric' | 'concise'>('step-by-step');
+  const [specificQuestion, setSpecificQuestion] = useState('');
+  const [solveResult, setSolveResult] = useState('');
+  const [copiedSolution, setCopiedSolution] = useState(false);
+  const [savingSolution, setSavingSolution] = useState(false);
 
   // Quiz state
   const [questionCount, setQuestionCount] = useState(10);
@@ -118,6 +125,11 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
       setSummaryResult(result.summary);
       if (job.attempt > 1 || mode !== 'summary') {
         setSavedBanner('Queued study guide finished automatically and is ready in Note Summarizer.');
+      }
+    } else if (result.mode === 'solve') {
+      setSolveResult(result.solution);
+      if (job.attempt > 1 || mode !== 'solve') {
+        setSavedBanner('Queued worked solutions finished automatically and are ready in Question Solver.');
       }
     } else if (result.mode === 'quiz') {
       setQuizTitle(result.quizTitle);
@@ -175,6 +187,12 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
               ? `Synthesizing ${questionCount} exam questions across parallel batches...`
               : `Drafting ${questionCount} conceptual & applied questions...`,
             'Verifying answer keys, distractors, and rationales...',
+          ]
+        : mode === 'solve'
+        ? [
+            'Reading uploaded material & locating questions...',
+            'Working through derivations, steps, and proofs...',
+            'Verifying calculations, units, and final answers...',
           ]
         : mode === 'summary'
         ? [
@@ -238,6 +256,8 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
     setFileSizeBytes(prefill.fileSizeBytes || 0);
     setMode(prefill.initialMode);
     setSummaryResult('');
+    setSolveResult('');
+    setSpecificQuestion('');
     setQuestions([]);
     setAnswers({});
     setQuizSubmitted(false);
@@ -432,6 +452,8 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
       fileMimeType,
       fileName,
       focusMode,
+      specificQuestion,
+      solveStyle,
       questionCount,
       difficulty,
       cardCount,
@@ -445,6 +467,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
 
   const getModeDisplayName = (m: AiStudioMode): string => {
     if (m === 'summary') return 'Note Summarizer';
+    if (m === 'solve') return 'Question Solver';
     if (m === 'quiz') return 'Retention Quiz';
     return 'Flashcards';
   };
@@ -457,6 +480,17 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
       setTimeout(() => setCopiedSummary(false), 2000);
     } catch {
       setError('Unable to copy summary to clipboard.');
+    }
+  };
+
+  const handleCopySolution = async () => {
+    if (!solveResult) return;
+    try {
+      await navigator.clipboard.writeText(solveResult);
+      setCopiedSolution(true);
+      setTimeout(() => setCopiedSolution(false), 2000);
+    } catch {
+      setError('Unable to copy worked solutions to clipboard.');
     }
   };
 
@@ -593,6 +627,32 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
     }
   };
 
+  const handleSaveSolutionToLibrary = async () => {
+    if (!user || !solveResult) return;
+    const normCode = normalizeCourseCode(courseCode || 'STUDY');
+    setSavingSolution(true);
+    try {
+      await addDoc(collection(db, 'studyMaterials'), {
+        authorId: user.uid,
+        authorName: clampString(profile?.displayName || user.displayName || 'Student', 120),
+        courseCode: normCode || 'STUDY',
+        courseTitle: clampString(title || normCode || 'Solved Questions Guide', 150),
+        materialType: 'Cheat Sheet',
+        title: clampString(`${title || normCode} — Worked Solutions`, 180),
+        contentText: clampString(solveResult, 60000),
+        aiSummary: clampString(solveResult, 15000),
+        visibility: 'course',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setSavedBanner('Saved worked solutions to the shared Course Materials library.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'studyMaterials');
+    } finally {
+      setSavingSolution(false);
+    }
+  };
+
   const answeredCount = Object.keys(answers).length;
   const correctTotal = questions.reduce(
     (acc, q, idx) => acc + (answers[idx] === q.correctIndex ? 1 : 0),
@@ -609,7 +669,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
             AI Study Studio
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Summarize lecture notes and large files (up to 100 MB), generate up to 50-question quizzes, download sheets, and review anytime.
+            Summarize notes, solve questions from past papers and uploaded materials (up to 100 MB), generate quizzes, and review anytime.
           </p>
         </div>
 
@@ -622,6 +682,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
           }}
           options={[
             { id: 'summary', label: 'Note Summarizer' },
+            { id: 'solve', label: 'Question Solver' },
             { id: 'quiz', label: 'Retention Quiz' },
             { id: 'flashcards', label: 'Flashcards' },
           ]}
@@ -796,7 +857,9 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Paste Lecture Notes or Textbook Excerpt
+              {mode === 'solve'
+                ? 'Paste Questions or Problem Statement'
+                : 'Paste Lecture Notes or Textbook Excerpt'}
             </label>
             <textarea
               rows={8}
@@ -804,7 +867,11 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
               onChange={(e) => setContentText(e.target.value)}
               placeholder={
                 fileDataUrl
-                  ? 'Optional: add extra focus instructions or notes alongside your attached file...'
+                  ? mode === 'solve'
+                    ? 'Optional: paste extra context or notes alongside your attached file...'
+                    : 'Optional: add extra focus instructions or notes alongside your attached file...'
+                  : mode === 'solve'
+                  ? 'Paste past exam questions, tutorial problems, or assignment prompts here...'
                   : 'Paste your lecture notes, slide bullets, or study readings here...'
               }
               className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs leading-relaxed text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -826,6 +893,37 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
                 <option value="exam">Exam-Focused High-Yield Review</option>
                 <option value="brief">2-Minute Quick Revision Sheet</option>
               </select>
+            </div>
+          )}
+
+          {mode === 'solve' && (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Solution Style
+                </label>
+                <select
+                  value={solveStyle}
+                  onChange={(e) => setSolveStyle(e.target.value as typeof solveStyle)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="step-by-step">Step-by-Step Worked Solutions</option>
+                  <option value="exam-rubric">Examiner Marking Scheme &amp; Checkpoints</option>
+                  <option value="concise">Quick Final Answers &amp; Core Steps</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Specific Question(s) or Section (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={specificQuestion}
+                  onChange={(e) => setSpecificQuestion(e.target.value)}
+                  placeholder="Leave blank to solve all, e.g. Question 2(b), Section B"
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
             </div>
           )}
 
@@ -961,6 +1059,8 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
             {generating
               ? mode === 'quiz' && questionCount >= 25
                 ? `Generating ${questionCount} Questions...`
+                : mode === 'solve'
+                ? 'Solving Questions with AI...'
                 : 'Generating with AI...'
               : loadingSource
               ? 'Loading Attachment...'
@@ -968,6 +1068,10 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
               ? 'Re-Queue Request'
               : mode === 'summary'
               ? 'Summarize Notes'
+              : mode === 'solve'
+              ? specificQuestion.trim()
+                ? 'Solve Selected Question(s)'
+                : 'Solve Questions'
               : mode === 'quiz'
               ? `Generate ${questionCount}-Question Quiz`
               : 'Generate Flashcard Deck'}
@@ -1193,6 +1297,155 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
               ) : (
                 <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
                   Paste your notes, upload a document (.pdf, .doc/.docx, .ppt/.pptx, image up to 100 MB), or select a library item on the left, then click Summarize Notes.
+                </div>
+              )}
+            </>
+          )}
+
+          {mode === 'solve' && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4 dark:border-slate-800">
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Worked Solutions
+                </h2>
+                {solveResult && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadNotesAsHtml({
+                          title: `${title || 'Past Questions'} — Worked Solutions`,
+                          courseCode,
+                          subtitle:
+                            solveStyle === 'exam-rubric'
+                              ? 'Examiner Marking Scheme & Checkpoints'
+                              : solveStyle === 'concise'
+                              ? 'Quick Final Answers & Core Steps'
+                              : 'Step-by-Step Worked Solutions',
+                          markdownContent: solveResult,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      title="Download worked solutions as offline HTML (with Print / Save PDF)"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download HTML
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadNotesAsMarkdown({
+                          title: `${title || 'Past Questions'} — Worked Solutions`,
+                          courseCode,
+                          subtitle:
+                            solveStyle === 'exam-rubric'
+                              ? 'Examiner Marking Scheme & Checkpoints'
+                              : solveStyle === 'concise'
+                              ? 'Quick Final Answers & Core Steps'
+                              : 'Step-by-Step Worked Solutions',
+                          markdownContent: solveResult,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      title="Download worked solutions as Markdown (.md)"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      .MD
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySolution()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      {copiedSolution ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          Copy
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingSolution}
+                      onClick={() => void handleSaveSolutionToLibrary()}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      {savingSolution ? 'Saving...' : 'Save to Course Library'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {generating ? (
+                <div className="space-y-4 py-8">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-blue-700 dark:text-blue-400">
+                      {loadingStage || 'Solving questions from your material...'}
+                    </p>
+                    {activeModeJob && activeModeJob.attempt > 1 && (
+                      <span className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                        Attempt {activeModeJob.attempt}/{activeModeJob.maxAttempts}
+                      </span>
+                    )}
+                  </div>
+                  <div className="skeleton-shimmer h-5 w-1/3 rounded-md" />
+                  <div className="skeleton-shimmer h-3.5 w-full rounded" />
+                  <div className="skeleton-shimmer h-3.5 w-11/12 rounded" />
+                  <div className="skeleton-shimmer h-3.5 w-4/5 rounded" />
+                  <div className="skeleton-shimmer h-3.5 w-5/6 rounded" />
+                </div>
+              ) : activeModeQueued ? (
+                <div className="my-6 rounded-xl border border-amber-200 bg-amber-50/70 p-6 dark:border-amber-900/60 dark:bg-amber-950/25">
+                  <div className="flex items-start gap-3">
+                    {activeModeQueued.status === 'paused_offline' ? (
+                      <WifiOff className="mt-0.5 h-5 w-5 shrink-0 text-amber-700 dark:text-amber-300" />
+                    ) : (
+                      <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-700 dark:text-amber-300" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {activeModeQueued.status === 'paused_offline'
+                          ? 'Question Solver Queued Until Online'
+                          : activeModeQueued.status === 'paused_limit'
+                          ? 'Auto-Retry Paused (AI Still Busy)'
+                          : `Question Solver Queued · Retrying in ${getCountdownSeconds(activeModeQueued)}s`}
+                      </h3>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        {activeModeQueued.lastError ||
+                          'Your solve request is queued locally and will resume automatically once AI capacity opens up.'}
+                      </p>
+                      <div className="mt-4 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => retryNow(activeModeQueued.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+                        >
+                          <RotateCw className="h-3.5 w-3.5" />
+                          Retry Now
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cancelJob(activeModeQueued.id)}
+                          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                        >
+                          Cancel Request
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : solveResult ? (
+                <div className="mt-4">
+                  <MarkdownView content={solveResult} />
+                </div>
+              ) : (
+                <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
+                  Upload a past paper, problem set, lecture slides, or photo of exam questions (or pick any item from the Shared Library), optionally specify a question number, and click Solve Questions for step-by-step worked answers.
                 </div>
               )}
             </>

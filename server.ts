@@ -6,6 +6,7 @@ import {
   processExplain,
   processFlashcards,
   processQuiz,
+  processSolve,
   processSummarize,
 } from './api/_aiService.js';
 import { processExtractPreview } from './api/_extractService.js';
@@ -40,6 +41,11 @@ async function startServer() {
 
   app.post('/api/ai/explain', async (req, res) => {
     const result = await processExplain(req.body || {});
+    res.status(result.status).json(result.data);
+  });
+
+  app.post('/api/ai/solve', async (req, res) => {
+    const result = await processSolve(req.body || {});
     res.status(result.status).json(result.data);
   });
 

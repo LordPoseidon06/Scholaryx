@@ -5,6 +5,7 @@ export type NavSection =
   | 'ai-studio'
   | 'calendar'
   | 'tasks'
+  | 'study-groups'
   | 'progress'
   | 'peers'
   | 'profile'
@@ -198,6 +199,8 @@ export interface Conversation {
   participantIds: string[];
   participantNames: string[];
   lastMessage: string;
+  lastSenderId?: string;
+  lastSenderName?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -212,6 +215,84 @@ export interface ChatMessage {
   sharedResourceId?: string;
   sharedResourceTitle?: string;
   sharedResourceCourse?: string;
+  attachmentName?: string;
+  attachmentMimeType?: string;
+  attachmentDataUrl?: string;
+  attachmentSizeBytes?: number;
+  attachmentChunkCount?: number;
+  attachmentText?: string;
+  createdAt?: unknown;
+}
+
+export interface StudyGroup {
+  id: string;
+  name: string;
+  courseCode: string;
+  courseTitle?: string;
+  description?: string;
+  creatorId: string;
+  creatorName: string;
+  inviteCode: string;
+  memberIds: string[];
+  lastMessage?: string;
+  lastSenderId?: string;
+  lastSenderName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GroupInvite {
+  inviteCode: string;
+  groupId: string;
+  courseCode: string;
+  groupName: string;
+  creatorId: string;
+  isActive: boolean;
+  createdAt?: unknown;
+}
+
+export interface StudyGroupMember {
+  uid: string;
+  displayName: string;
+  photoURL?: string;
+  role: 'creator' | 'member';
+  inviteCodeUsed?: string;
+  joinedAt?: unknown;
+}
+
+export interface StudyGroupTask {
+  id: string;
+  groupId: string;
+  title: string;
+  priority: TaskPriority;
+  status: TaskStatus;
+  dueDate?: string;
+  assigneeId?: string;
+  assigneeName?: string;
+  notes?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StudyGroupMessage {
+  id: string;
+  groupId: string;
+  senderId: string;
+  senderName: string;
+  senderPhotoURL?: string;
+  text: string;
+  sharedResourceType?: 'material' | 'pastQuestion';
+  sharedResourceId?: string;
+  sharedResourceTitle?: string;
+  sharedResourceCourse?: string;
+  attachmentName?: string;
+  attachmentMimeType?: string;
+  attachmentDataUrl?: string;
+  attachmentSizeBytes?: number;
+  attachmentChunkCount?: number;
+  attachmentText?: string;
   createdAt?: unknown;
 }
 

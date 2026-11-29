@@ -17,6 +17,7 @@ import {
   Moon,
   ShieldCheck,
   Sun,
+  Users,
   WandSparkles,
   X,
 } from 'lucide-react';
@@ -24,9 +25,11 @@ import { ScholaryxLogo } from './components/BrandLogo';
 import { BlockedAccountGate } from './components/BlockedAccountGate';
 import { EmailVerificationGate } from './components/EmailVerificationGate';
 import { EASE_OUT_EXPO, PageTransition } from './components/MotionPrimitives';
+import { NotificationBellButton, NotificationToastStack } from './components/NotificationCenter';
 import { PeerProfileModal, type PeerProfileTarget } from './components/PeerProfileModal';
 import { UserAvatar } from './components/UserAvatar';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { NotificationsProvider } from './context/NotificationsContext';
 import { FIRESTORE_UPGRADE_URL } from './lib/firebase';
 import { AIStudyStudioPage } from './pages/AIStudyStudioPage';
 import { AdminPage } from './pages/AdminPage';
@@ -37,6 +40,7 @@ import { PastQuestionsPage, type StudioPrefill } from './pages/PastQuestionsPage
 import { PeersChatPage } from './pages/PeersChatPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { ProgressPage } from './pages/ProgressPage';
+import { StudyGroupsPage, type GroupWorkspaceTab } from './pages/StudyGroupsPage';
 import { StudyMaterialsPage } from './pages/StudyMaterialsPage';
 import { TasksPage } from './pages/TasksPage';
 import type { NavSection } from './types';
@@ -146,6 +150,15 @@ const NAV_ITEMS: NavItemConfig[] = [
     activeText: 'text-emerald-800 dark:text-emerald-300',
   },
   {
+    id: 'study-groups',
+    label: 'Study Groups',
+    icon: Users,
+    activeGradient: 'from-indigo-600 to-violet-600',
+    idleTint: 'text-indigo-600 dark:text-indigo-400',
+    activeRowBg: 'bg-indigo-50/90 ring-indigo-200/80 dark:bg-indigo-950/55 dark:ring-indigo-800/60',
+    activeText: 'text-indigo-800 dark:text-indigo-300',
+  },
+  {
     id: 'progress',
     label: 'Progress',
     icon: ChartSpline,
@@ -188,6 +201,7 @@ const VALID_SECTIONS = new Set<NavSection>(NAV_ITEMS.map((item) => item.id));
 interface WorkspaceRouteState {
   section: NavSection;
   peerUid: string | null;
+  groupId: string | null;
   materialId: string | null;
   questionId: string | null;
 }
@@ -195,6 +209,9 @@ interface WorkspaceRouteState {
 function buildHash(state: WorkspaceRouteState): string {
   if (state.section === 'peers' && state.peerUid) {
     return `#peers/${encodeURIComponent(state.peerUid)}`;
+  }
+  if (state.section === 'study-groups' && state.groupId) {
+    return `#study-groups/${encodeURIComponent(state.groupId)}`;
   }
   if (state.section === 'materials' && state.materialId) {
     return `#materials/${encodeURIComponent(state.materialId)}`;
@@ -207,24 +224,24 @@ function buildHash(state: WorkspaceRouteState): string {
 
 function parseRouteFromLocation(): WorkspaceRouteState {
   if (typeof window === 'undefined') {
-    return { section: 'overview', peerUid: null, materialId: null, questionId: null };
+    return { section: 'overview', peerUid: null, groupId: null, materialId: null, questionId: null };
   }
 
   const param = new URLSearchParams(window.location.search).get('resource');
   if (param) {
     if (param.startsWith('material:')) {
       const id = param.slice('material:'.length).trim();
-      if (id) return { section: 'materials', peerUid: null, materialId: id, questionId: null };
+      if (id) return { section: 'materials', peerUid: null, groupId: null, materialId: id, questionId: null };
     }
     if (param.startsWith('pastQuestion:')) {
       const id = param.slice('pastQuestion:'.length).trim();
-      if (id) return { section: 'past-questions', peerUid: null, materialId: null, questionId: id };
+      if (id) return { section: 'past-questions', peerUid: null, groupId: null, materialId: null, questionId: id };
     }
   }
 
   const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
   if (!rawHash) {
-    return { section: 'overview', peerUid: null, materialId: null, questionId: null };
+    return { section: 'overview', peerUid: null, groupId: null, materialId: null, questionId: null };
   }
 
   const [rawSection, ...restParts] = rawHash.split('/');
@@ -234,12 +251,13 @@ function parseRouteFromLocation(): WorkspaceRouteState {
     return {
       section,
       peerUid: section === 'peers' ? subId : null,
+      groupId: section === 'study-groups' ? subId : null,
       materialId: section === 'materials' ? subId : null,
       questionId: section === 'past-questions' ? subId : null,
     };
   }
 
-  return { section: 'overview', peerUid: null, materialId: null, questionId: null };
+  return { section: 'overview', peerUid: null, groupId: null, materialId: null, questionId: null };
 }
 
 function isWorkspaceRouteState(val: unknown): val is WorkspaceRouteState {
@@ -269,6 +287,8 @@ function WorkspaceShell() {
   const [targetMaterialId, setTargetMaterialId] = useState<string | null>(initialRoute.materialId);
   const [targetQuestionId, setTargetQuestionId] = useState<string | null>(initialRoute.questionId);
   const [targetPeerUid, setTargetPeerUid] = useState<string | null>(initialRoute.peerUid);
+  const [targetGroupId, setTargetGroupId] = useState<string | null>(initialRoute.groupId);
+  const [studyGroupTab, setStudyGroupTab] = useState<GroupWorkspaceTab>('chat');
   const [inspectedPeer, setInspectedPeer] = useState<PeerProfileTarget | null>(null);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => item.id !== 'admin' || isAdmin);
@@ -278,6 +298,7 @@ function WorkspaceShell() {
       const resolvedSection = next.section === 'admin' && !isAdmin ? 'overview' : next.section;
       setSection(resolvedSection);
       setTargetPeerUid(resolvedSection === 'peers' ? next.peerUid : null);
+      setTargetGroupId(resolvedSection === 'study-groups' ? (next.groupId ?? null) : null);
       setTargetMaterialId(resolvedSection === 'materials' ? next.materialId : null);
       setTargetQuestionId(resolvedSection === 'past-questions' ? next.questionId : null);
       setInspectedPeer(null);
@@ -291,22 +312,35 @@ function WorkspaceShell() {
       nextSection: NavSection,
       opts?: {
         peerUid?: string | null;
+        groupId?: string | null;
+        groupTab?: GroupWorkspaceTab;
         materialId?: string | null;
         questionId?: string | null;
         replace?: boolean;
       }
     ) => {
       const resolvedSection = nextSection === 'admin' && !isAdmin ? 'overview' : nextSection;
+      const nextGroupId = resolvedSection === 'study-groups' ? (opts?.groupId ?? null) : null;
       const nextState: WorkspaceRouteState = {
         section: resolvedSection,
         peerUid: resolvedSection === 'peers' ? (opts?.peerUid ?? null) : null,
+        groupId: nextGroupId,
         materialId: resolvedSection === 'materials' ? (opts?.materialId ?? null) : null,
         questionId: resolvedSection === 'past-questions' ? (opts?.questionId ?? null) : null,
       };
 
+      if (resolvedSection === 'study-groups') {
+        if (opts?.groupTab) {
+          setStudyGroupTab(opts.groupTab);
+        } else if (nextGroupId && nextGroupId !== targetGroupId) {
+          setStudyGroupTab('chat');
+        }
+      }
+
       const isSame =
         section === nextState.section &&
         targetPeerUid === nextState.peerUid &&
+        targetGroupId === nextState.groupId &&
         targetMaterialId === nextState.materialId &&
         targetQuestionId === nextState.questionId;
 
@@ -321,7 +355,7 @@ function WorkspaceShell() {
         }
       }
     },
-    [section, targetPeerUid, targetMaterialId, targetQuestionId, applyRouteState, isAdmin]
+    [section, targetPeerUid, targetGroupId, targetMaterialId, targetQuestionId, applyRouteState, isAdmin]
   );
 
   useEffect(() => {
@@ -456,6 +490,19 @@ function WorkspaceShell() {
         return <CalendarPage />;
       case 'tasks':
         return <TasksPage />;
+      case 'study-groups':
+        return (
+          <StudyGroupsPage
+            activeGroupId={targetGroupId}
+            onSelectGroupId={(gid) => navigateTo('study-groups', { groupId: gid })}
+            activeTab={studyGroupTab}
+            onChangeTab={setStudyGroupTab}
+            onOpenResource={handleOpenResource}
+            onViewProfile={setInspectedPeer}
+            onMessagePeer={(uid) => navigateTo('peers', { peerUid: uid })}
+            onNavigate={(s) => navigateTo(s)}
+          />
+        );
       case 'progress':
         return (
           <ProgressPage
@@ -583,8 +630,19 @@ function WorkspaceShell() {
     </div>
   );
 
+  const hideMobileBottomNav =
+    (section === 'peers' && Boolean(targetPeerUid)) ||
+    (section === 'study-groups' && Boolean(targetGroupId) && studyGroupTab === 'chat');
+
   return (
-    <div className="flex min-h-screen bg-workspace-mesh text-slate-900 dark:text-slate-100">
+    <NotificationsProvider
+      activeSection={section}
+      activePeerUid={targetPeerUid}
+      activeGroupId={targetGroupId}
+      activeGroupChatOpen={studyGroupTab === 'chat'}
+      onNavigateRequest={navigateTo}
+    >
+      <div className="flex min-h-screen bg-workspace-mesh text-slate-900 dark:text-slate-100">
       {/* Desktop Sidebar */}
       <aside className="hidden w-64 shrink-0 border-r border-slate-200/80 bg-white/90 backdrop-blur-md lg:block dark:border-slate-800/80 dark:bg-slate-900/90">
         <div className="sticky top-0 h-screen">
@@ -652,23 +710,25 @@ function WorkspaceShell() {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-2">
             {isAdmin && section !== 'admin' && (
               <button
                 type="button"
                 onClick={() => navigateTo('admin')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-all hover:border-rose-300 hover:bg-rose-100 whitespace-nowrap dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-900/50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-rose-700 transition-all hover:border-rose-300 hover:bg-rose-100 whitespace-nowrap dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-900/50"
               >
                 <ShieldCheck className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
                 <span className="hidden sm:inline">Admin</span>
               </button>
             )}
 
+            <NotificationBellButton onNavigate={navigateTo} />
+
             {section !== 'peers' && (
               <button
                 type="button"
                 onClick={() => navigateTo('peers')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-all hover:border-teal-300 hover:bg-teal-50/70 hover:text-teal-700 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-teal-700 dark:hover:bg-teal-950/50 dark:hover:text-teal-300"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 transition-all hover:border-teal-300 hover:bg-teal-50/70 hover:text-teal-700 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-teal-700 dark:hover:bg-teal-950/50 dark:hover:text-teal-300"
               >
                 <MessagesSquare className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
                 <span className="hidden sm:inline">Messages</span>
@@ -693,7 +753,7 @@ function WorkspaceShell() {
 
         <main
           className={`mx-auto w-full max-w-6xl flex-1 px-4 py-5 sm:px-6 sm:py-8 ${
-            !(section === 'peers' && Boolean(targetPeerUid)) ? 'pb-16 lg:pb-8' : ''
+            !hideMobileBottomNav ? 'pb-16 lg:pb-8' : ''
           }`}
         >
           {quotaExceeded && (
@@ -766,8 +826,8 @@ function WorkspaceShell() {
           </PageTransition>
         </main>
 
-        {/* Compact Mobile Bottom Quick-Nav (hidden inside active DM conversations to preserve message composer space) */}
-        {!(section === 'peers' && Boolean(targetPeerUid)) && (
+        {/* Compact Mobile Bottom Quick-Nav (hidden inside active DM/group chat views to preserve composer space) */}
+        {!hideMobileBottomNav && (
           <nav
             aria-label="Mobile Quick Navigation"
             className="fixed inset-x-0 bottom-0 z-30 flex h-12 items-center justify-around border-t border-slate-200/90 bg-white/95 px-2 backdrop-blur-md lg:hidden dark:border-slate-800/90 dark:bg-slate-900/95"
@@ -819,7 +879,10 @@ function WorkspaceShell() {
           navigateTo('past-questions', { questionId: id });
         }}
       />
+
+      <NotificationToastStack onNavigate={navigateTo} />
     </div>
+    </NotificationsProvider>
   );
 }
 

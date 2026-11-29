@@ -17,6 +17,7 @@ import { motion } from 'motion/react';
 import { LecturerAcknowledgement } from '../components/LecturerAcknowledgement';
 import { EASE_OUT_EXPO, SegmentedTabs } from '../components/MotionPrimitives';
 import { useAuth } from '../context/AuthContext';
+import { useNotifications } from '../context/NotificationsContext';
 import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { computeStudyStreak, formatReadableDate, getDaysUntil, getTimestampMillis, getTodayIsoDate } from '../lib/utils';
 import type { CalendarEvent, Enrollment, NavSection, PastQuestion, StudyLog, StudyMaterial, StudyTask } from '../types';
@@ -28,6 +29,7 @@ interface OverviewPageProps {
 
 export function OverviewPage({ onNavigate, onOpenMaterial }: OverviewPageProps) {
   const { user, profile } = useAuth();
+  const { notifyFocusComplete } = useNotifications();
   const [tasks, setTasks] = useState<StudyTask[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
@@ -39,6 +41,7 @@ export function OverviewPage({ onNavigate, onOpenMaterial }: OverviewPageProps) 
   const [focusMinutes, setFocusMinutes] = useState(25);
   const [secondsLeft, setSecondsLeft] = useState(25 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
+  const [focusJustFinished, setFocusJustFinished] = useState(false);
   const [focusCourse, setFocusCourse] = useState('');
   const [loggingSession, setLoggingSession] = useState(false);
   const [logNotice, setLogNotice] = useState<string | null>(null);
@@ -55,6 +58,7 @@ export function OverviewPage({ onNavigate, onOpenMaterial }: OverviewPageProps) 
       setSecondsLeft((prev) => {
         if (prev <= 1) {
           setTimerRunning(false);
+          setFocusJustFinished(true);
           return 0;
         }
         return prev - 1;
@@ -62,6 +66,12 @@ export function OverviewPage({ onNavigate, onOpenMaterial }: OverviewPageProps) 
     }, 1000);
     return () => window.clearInterval(id);
   }, [timerRunning]);
+
+  useEffect(() => {
+    if (!focusJustFinished) return;
+    setFocusJustFinished(false);
+    notifyFocusComplete(focusCourse || profile?.courses?.[0] || 'Study', focusMinutes);
+  }, [focusJustFinished, focusCourse, profile, focusMinutes, notifyFocusComplete]);
 
   useEffect(() => {
     if (!user) return;

@@ -23,7 +23,7 @@ export interface StudioPrefill {
   fileMimeType?: string;
   fileName?: string;
   fileSizeBytes?: number;
-  initialMode: 'summary' | 'quiz' | 'flashcards';
+  initialMode: 'summary' | 'solve' | 'quiz' | 'flashcards';
   savedQuiz?: QuizAttempt;
 }
 
@@ -898,6 +898,26 @@ export function PastQuestionsPage({
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {explaining ? 'Generating Solution Guide...' : 'AI Worked Solution'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onSendToAIStudio({
+                    title: selected.title,
+                    courseCode: selected.courseCode,
+                    contentText: selected.questionText,
+                    fileDataUrl: loadedFileDataUrl || selected.fileDataUrl,
+                    fileMimeType: selected.fileMimeType,
+                    fileName: selected.fileName,
+                    fileSizeBytes: selected.fileSizeBytes,
+                    initialMode: 'solve',
+                  })
+                }
+                disabled={loadingAttachment}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                Open in Question Solver
               </button>
 
               <button
