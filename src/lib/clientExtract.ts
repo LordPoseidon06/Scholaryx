@@ -791,6 +791,236 @@ function extractClientPptSlides(
   return { slides, embeddedImages: unmappedImages, encrypted };
 }
 
+function cleanWordFieldMarkup(raw: string): string {
+  // Strip Word inline field instructions (\x13...\x14display\x15 or \x13...\x15)
+  let cleaned = '';
+  let depth = 0;
+  let inResult = false;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x13) {
+      depth++;
+      inResult = false;
+      continue;
+    }
+    if (code === 0x14) {
+      if (depth > 0) inResult = true;
+      continue;
+    }
+    if (code === 0x15) {
+      if (depth > 0) depth--;
+      if (depth === 0) inResult = false;
+      continue;
+    }
+    if (depth === 0 || inResult) {
+      cleaned += raw[i];
+    }
+  }
+  return normalizeText(
+    cleaned
+      .replace(/\u0007/g, '\t')
+      .replace(/[\u0001\u0002\u0003\u0004\u0005\u0008\u000c\u000e-\u001f]/g, ' ')
+  );
+}
+
+function extractReadableWordRuns(bytes: Uint8Array): string {
+  // Fallback scan for ASCII / Windows-1252 & UTF-16LE text runs when piece-table metadata is non-standard
+  const runs: string[] = [];
+  let asciiRun = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b === 13 || b === 10 || b === 9 || (b >= 32 && b <= 126)) {
+      asciiRun += b === 13 ? '\n' : String.fromCharCode(b);
+    } else {
+      if (asciiRun.trim().length >= 16 && /[A-Za-z]{3}/.test(asciiRun)) {
+        runs.push(asciiRun.trim());
+      }
+      asciiRun = '';
+    }
+  }
+  if (asciiRun.trim().length >= 16 && /[A-Za-z]{3}/.test(asciiRun)) {
+    runs.push(asciiRun.trim());
+  }
+
+  let utf16Run = '';
+  for (let i = 0; i + 1 < bytes.length; i += 2) {
+    const ch = bytes[i] | (bytes[i + 1] << 8);
+    if (ch === 13 || ch === 10 || ch === 9 || (ch >= 32 && ch <= 126)) {
+      utf16Run += ch === 13 ? '\n' : String.fromCharCode(ch);
+    } else {
+      if (utf16Run.trim().length >= 16 && /[A-Za-z]{3}/.test(utf16Run)) {
+        runs.push(utf16Run.trim());
+      }
+      utf16Run = '';
+    }
+  }
+  if (utf16Run.trim().length >= 16 && /[A-Za-z]{3}/.test(utf16Run)) {
+    runs.push(utf16Run.trim());
+  }
+
+  return normalizeText(runs.join('\n'));
+}
+
+function extractClientDocFromOle2(container: CFB.CFB$Container): {
+  text: string;
+  embeddedImages?: string[];
+  encrypted: boolean;
+} {
+  const toU8 = (c: CFB.CFB$Blob) => (c instanceof Uint8Array ? c : new Uint8Array(c));
+  const wordEntry = container.FileIndex.find(
+    (e) => e.name.toLowerCase() === 'worddocument' && e.content && e.content.length > 0
+  );
+  if (!wordEntry?.content) {
+    return { text: '', encrypted: false };
+  }
+
+  const wordBytes = toU8(wordEntry.content);
+  if (wordBytes.length < 64) {
+    return { text: '', encrypted: false };
+  }
+
+  const wordView = new DataView(wordBytes.buffer, wordBytes.byteOffset, wordBytes.byteLength);
+  const wIdent = wordView.getUint16(0, true);
+  if (wIdent !== 0xa5ec && wIdent !== 0xa5dc) {
+    return { text: extractReadableWordRuns(wordBytes), encrypted: false };
+  }
+
+  const flags = wordView.getUint16(0x000a, true);
+  const fEncrypted = (flags & 0x0100) !== 0;
+  if (fEncrypted) {
+    return { text: '', encrypted: true };
+  }
+
+  const useTable1 = (flags & 0x0200) !== 0;
+  const tableName = useTable1 ? '1table' : '0table';
+  const tableEntry =
+    container.FileIndex.find((e) => e.name.toLowerCase() === tableName && e.content && e.content.length > 0) ||
+    container.FileIndex.find((e) => /^(1table|0table)$/i.test(e.name) && e.content && e.content.length > 0);
+
+  let extracted = '';
+
+  try {
+    const fcMin = wordView.getUint32(0x0018, true);
+    const fcMac = wordView.getUint32(0x001c, true);
+    const csw = wordView.getUint16(32, true);
+    const fibRgWEnd = 34 + csw * 2;
+    const cslw = fibRgWEnd + 2 <= wordBytes.length ? wordView.getUint16(fibRgWEnd, true) : 0;
+    const fibRgLwStart = fibRgWEnd + 2;
+    const ccpText =
+      cslw > 3 && fibRgLwStart + 16 <= wordBytes.length
+        ? wordView.getUint32(fibRgLwStart + 12, true)
+        : 0;
+    const fibRgLwEnd = fibRgLwStart + cslw * 4;
+    const cbRgFcLcb =
+      fibRgLwEnd + 2 <= wordBytes.length ? wordView.getUint16(fibRgLwEnd, true) : 0;
+    const fibRgFcLcbStart = fibRgLwEnd + 2;
+
+    if (tableEntry?.content && cbRgFcLcb >= 34 && fibRgFcLcbStart + 34 * 8 <= wordBytes.length) {
+      const tableBytes = toU8(tableEntry.content);
+      const fcClx = wordView.getUint32(fibRgFcLcbStart + 33 * 8, true);
+      const lcbClx = wordView.getUint32(fibRgFcLcbStart + 33 * 8 + 4, true);
+
+      if (lcbClx > 0 && fcClx + lcbClx <= tableBytes.length) {
+        const tableView = new DataView(tableBytes.buffer, tableBytes.byteOffset, tableBytes.byteLength);
+        let pos = fcClx;
+        const clxEnd = fcClx + lcbClx;
+        while (pos < clxEnd) {
+          const clxt = tableBytes[pos];
+          if (clxt === 0x01) {
+            if (pos + 3 > clxEnd) break;
+            const cbGrpprl = tableView.getUint16(pos + 1, true);
+            pos += 3 + cbGrpprl;
+          } else if (clxt === 0x02) {
+            if (pos + 5 > clxEnd) break;
+            const pcdtLen = tableView.getUint32(pos + 1, true);
+            const plcStart = pos + 5;
+            const plcEnd = Math.min(clxEnd, plcStart + pcdtLen);
+            const nPieces = Math.floor((plcEnd - plcStart - 4) / 12);
+            if (nPieces > 0) {
+              const pcdBase = plcStart + (nPieces + 1) * 4;
+              const pieces: string[] = [];
+              let charsCollected = 0;
+              const maxChars = ccpText > 0 ? ccpText + 50_000 : 1_500_000;
+
+              for (let i = 0; i < nPieces && charsCollected < maxChars; i++) {
+                const cpStart = tableView.getUint32(plcStart + i * 4, true);
+                const cpEnd = tableView.getUint32(plcStart + (i + 1) * 4, true);
+                if (cpEnd <= cpStart) continue;
+                const cpLen = Math.min(cpEnd - cpStart, 500_000);
+                const fcRaw = tableView.getUint32(pcdBase + i * 8 + 2, true);
+                const isCompressed = (fcRaw & 0x40000000) !== 0;
+
+                if (isCompressed) {
+                  const byteOffset = (fcRaw & ~0x40000000) >>> 1;
+                  const byteEnd = Math.min(wordBytes.length, byteOffset + cpLen);
+                  if (byteOffset < wordBytes.length && byteEnd > byteOffset) {
+                    pieces.push(decodeWin1252(wordBytes.subarray(byteOffset, byteEnd)));
+                    charsCollected += byteEnd - byteOffset;
+                  }
+                } else {
+                  const byteOffset = fcRaw & ~0x40000000;
+                  const byteEnd = Math.min(wordBytes.length, byteOffset + cpLen * 2);
+                  const usableLen = (byteEnd - byteOffset) & ~1;
+                  if (byteOffset < wordBytes.length && usableLen >= 2) {
+                    pieces.push(decodeUtf16Le(wordBytes.subarray(byteOffset, byteOffset + usableLen)));
+                    charsCollected += usableLen / 2;
+                  }
+                }
+              }
+              extracted = cleanWordFieldMarkup(pieces.join(''));
+            }
+            break;
+          } else {
+            break;
+          }
+        }
+      }
+    }
+
+    if (!extracted && fcMac > fcMin && fcMac <= wordBytes.length) {
+      extracted = cleanWordFieldMarkup(decodeWin1252(wordBytes.subarray(fcMin, fcMac)));
+    }
+  } catch {
+    // Fall back below
+  }
+
+  if (extracted.replace(/\s+/g, '').length < 20) {
+    const rescue = extractReadableWordRuns(wordBytes);
+    if (rescue.length > extracted.length) {
+      extracted = rescue;
+    }
+  }
+
+  // Extract inline images from Data stream if present (helps scanned-image Word docs)
+  const embeddedImages: string[] = [];
+  const dataEntry = container.FileIndex.find(
+    (e) => e.name.toLowerCase() === 'data' && e.content && e.content.length > 0
+  );
+  if (dataEntry?.content) {
+    const dataBytes = toU8(dataEntry.content);
+    for (let i = 0; i + 8 < dataBytes.length && embeddedImages.length < 16; i++) {
+      const b0 = dataBytes[i];
+      const b1 = dataBytes[i + 1];
+      const b2 = dataBytes[i + 2];
+      const b3 = dataBytes[i + 3];
+      // Look for OfficeArt Blip record headers 0xF01D / 0xF01E / 0xF01F
+      if (b2 >= 0x1d && b2 <= 0x1f && b3 === 0xf0 && ((b0 & 0x0f) === 0 || (b0 & 0x0f) === 0x0f || (b1 & 0x0f) >= 0)) {
+        const res = decodeOfficeArtBlipAt(dataBytes, i, 16 - embeddedImages.length);
+        if (res.dataUrl) {
+          embeddedImages.push(res.dataUrl);
+          i = Math.max(i, res.nextOffset - 1);
+        }
+      }
+    }
+  }
+
+  return {
+    text: extracted,
+    embeddedImages: embeddedImages.length > 0 ? embeddedImages : undefined,
+    encrypted: false,
+  };
+}
+
 function stripRtfBasic(rtf: string): string {
   const skipDestinations = new Set([
     'fonttbl',
@@ -957,7 +1187,7 @@ function resolveZipRelativePath(baseDir: string, target: string): string | null 
 async function collectZipMediaUrls(
   zip: JSZip,
   prefix: 'ppt/media/' | 'word/media/',
-  maxImages = 24
+  maxImages = 20
 ): Promise<string[]> {
   const paths = Object.keys(zip.files)
     .filter((name) => name.toLowerCase().startsWith(prefix))
@@ -969,7 +1199,7 @@ async function collectZipMediaUrls(
     const mime = IMAGE_DATA_MIME[ext];
     if (!mime) continue;
     const b64 = await zip.file(p)?.async('base64');
-    if (b64) urls.push(`data:${mime};base64,${b64}`);
+    if (b64 && b64.length <= 6_000_000) urls.push(`data:${mime};base64,${b64}`);
   }
   return urls;
 }
@@ -1068,6 +1298,8 @@ async function parseOoxmlInBrowser(bytes: Uint8Array, preferredKind?: 'docx' | '
   const slideFiles = await resolveOrderedPptxSlidePaths(zip, fileNames);
 
   const slides: PreviewSlide[] = [];
+  let totalExtractedSlideImages = 0;
+  const maxTotalSlideImages = 24;
   for (let i = 0; i < slideFiles.length; i++) {
     const slidePath = slideFiles[i];
     const xml = await findZipEntry(zip, slidePath)?.async('string');
@@ -1115,14 +1347,15 @@ async function parseOoxmlInBrowser(bytes: Uint8Array, preferredKind?: 'docx' | '
 
         const ext = lowerPath.match(/\.([a-z0-9]+)$/)?.[1] || '';
         const mime = IMAGE_DATA_MIME[ext];
-        if (mime && slideImages.length < 10) {
+        if (mime && slideImages.length < 4 && totalExtractedSlideImages < maxTotalSlideImages) {
           const entry = findZipEntry(zip, normPath);
           const b64 = await entry?.async('base64');
-          if (b64) {
+          if (b64 && b64.length <= 6_000_000) {
             const dataUrl = `data:${mime};base64,${b64}`;
             if (!seenImages.has(dataUrl)) {
               seenImages.add(dataUrl);
               slideImages.push(dataUrl);
+              totalExtractedSlideImages += 1;
             }
           }
         }
@@ -1148,12 +1381,13 @@ async function parseOoxmlInBrowser(bytes: Uint8Array, preferredKind?: 'docx' | '
   }
 
   const allText = slides
+    .filter((s) => Boolean(s.text || s.notes))
     .map((s) => `[Slide ${s.index}]\n${s.text}${s.notes ? `\nNotes: ${s.notes}` : ''}`)
     .join('\n\n')
     .trim();
 
   const noImagesOnSlides = slides.every((s) => !s.images || s.images.length === 0);
-  const fallbackMedia = noImagesOnSlides ? await collectZipMediaUrls(zip, 'ppt/media/', 24) : undefined;
+  const fallbackMedia = noImagesOnSlides ? await collectZipMediaUrls(zip, 'ppt/media/', 20) : undefined;
 
   if (fallbackMedia && fallbackMedia.length > 0 && slides.length === fallbackMedia.length && slides.every((s) => !s.text)) {
     slides.forEach((s, idx) => {
@@ -1335,6 +1569,24 @@ export async function extractMaterialForPreview(opts: {
               detectedMimeType: 'application/vnd.ms-powerpoint',
             };
           }
+        }
+
+        const docParsed = extractClientDocFromOle2(container);
+        if (docParsed.encrypted) {
+          return {
+            kind: 'unsupported',
+            text: '',
+            detectedMimeType: 'application/msword',
+            errorHint: 'This Word (.doc) file is password-protected/encrypted. Remove the password or export as PDF.',
+          };
+        }
+        if (docParsed.text || (docParsed.embeddedImages && docParsed.embeddedImages.length > 0)) {
+          return {
+            kind: 'document',
+            text: docParsed.text,
+            embeddedImages: docParsed.embeddedImages,
+            detectedMimeType: 'application/msword',
+          };
         }
       }
     } catch {

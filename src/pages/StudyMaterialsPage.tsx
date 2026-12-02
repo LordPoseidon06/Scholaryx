@@ -14,7 +14,7 @@ import { useBookmarks } from '../lib/bookmarks';
 import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { deleteFileChunks, loadAttachmentDataUrl, splitDataUrlIntoChunks, uploadFileChunks } from '../lib/fileChunks';
 import { downloadNotesAsHtml, downloadNotesAsMarkdown } from '../lib/notesExport';
-import { clampString, formatFileSize, formatTimestamp, getTimestampMillis, isPdfAttachment, MAX_INLINE_DATA_URL_CHARS, normalizeCourseCode, parseAiResponse, readStudyFile } from '../lib/utils';
+import { clampString, classifyAiError, formatFileSize, formatTimestamp, getTimestampMillis, isPdfAttachment, MAX_INLINE_DATA_URL_CHARS, normalizeCourseCode, parseAiResponse, readStudyFile } from '../lib/utils';
 import type { MaterialTypeOption, MaterialVisibility, StudyMaterial } from '../types';
 import type { StudioPrefill } from './PastQuestionsPage';
 
@@ -276,45 +276,86 @@ export function StudyMaterialsPage({
     setSummarizing(true);
     setSummaryError(null);
     try {
-      const attachmentUrl =
-        loadedFileDataUrl ||
-        (await loadAttachmentDataUrl('studyMaterials', mat.id, {
+      let attachmentUrl = loadedFileDataUrl;
+      const hasStoredAttachment = Boolean(
+        mat.fileDataUrl || (mat.fileChunkCount && mat.fileChunkCount > 0)
+      );
+      if (!attachmentUrl && hasStoredAttachment) {
+        attachmentUrl = await loadAttachmentDataUrl('studyMaterials', mat.id, {
           inlineDataUrl: mat.fileDataUrl,
           chunkCount: mat.fileChunkCount,
           isPubliclyReadable: mat.visibility !== 'private',
           currentUserId: user?.uid,
           authorId: mat.authorId,
-        }));
+        });
+        if (attachmentUrl && selected?.id === mat.id) {
+          setLoadedFileDataUrl(attachmentUrl);
+          setAttachmentError(null);
+        }
+      }
+
+      if (hasStoredAttachment && !attachmentUrl) {
+        throw new Error(
+          'Could not load the stored file chunks yet. Wait a moment or tap Retry loading file, then summarize again.'
+        );
+      }
+
       const preparedPayload = await prepareAiRequestPayload({
         contentText: mat.contentText,
         fileDataUrl: attachmentUrl || undefined,
         fileMimeType: mat.fileMimeType,
         fileName: mat.fileName,
       });
-      const res = await fetch('/api/ai/summarize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: mat.title,
-          courseCode: mat.courseCode,
-          contentText: preparedPayload.contentText,
-          fileDataUrl: preparedPayload.fileDataUrl,
-          fileMimeType: preparedPayload.fileMimeType,
-          fileName: preparedPayload.fileName,
-          attachmentImages: preparedPayload.attachmentImages,
-          focusMode: 'standard',
-        }),
+
+      const requestBody = JSON.stringify({
+        title: mat.title,
+        courseCode: mat.courseCode,
+        contentText: preparedPayload.contentText,
+        fileDataUrl: preparedPayload.fileDataUrl,
+        fileMimeType: preparedPayload.fileMimeType,
+        fileName: preparedPayload.fileName,
+        attachmentImages: preparedPayload.attachmentImages,
+        focusMode: 'standard',
       });
-      const data = await parseAiResponse<{ summary?: string }>(res, 'Failed to summarize.');
-      const generated = clampString(data.summary || '', 15000);
+
+      let generated = '';
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const res = await fetch('/api/ai/summarize', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: requestBody,
+          });
+          const data = await parseAiResponse<{ summary?: string }>(res, 'Failed to summarize.');
+          generated = clampString(data.summary || '', 15000);
+          if (!generated) {
+            throw new Error('AI returned an empty summary. Please try again.');
+          }
+          break;
+        } catch (attemptErr) {
+          const classified = classifyAiError(attemptErr);
+          if (attempt < 2 && classified.retryable && classified.reason !== 'offline') {
+            await new Promise((resolve) =>
+              setTimeout(resolve, Math.min(classified.retryAfterMs ?? 3_500, 6_000))
+            );
+            continue;
+          }
+          throw attemptErr;
+        }
+      }
+
       setPreviewSummary(generated);
 
       if (user && mat.authorId === user.uid) {
-        await updateDoc(doc(db, 'studyMaterials', mat.id), {
-          aiSummary: generated,
-          updatedAt: serverTimestamp(),
-        });
-        setSelected((prev) => (prev ? { ...prev, aiSummary: generated } : prev));
+        try {
+          await updateDoc(doc(db, 'studyMaterials', mat.id), {
+            aiSummary: generated,
+            updatedAt: serverTimestamp(),
+          });
+          setSelected((prev) => (prev ? { ...prev, aiSummary: generated } : prev));
+        } catch {
+          // Display summary even if Firestore cache write fails
+        }
       }
     } catch (err) {
       setSummaryError(err instanceof Error ? err.message : 'AI summarization failed.');

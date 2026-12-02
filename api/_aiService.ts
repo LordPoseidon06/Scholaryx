@@ -185,6 +185,29 @@ type GeminiContentPart =
 
 const MAX_PROMPT_TEXT_CHARS = 150_000;
 
+function sampleBalancedPromptText(text: string, maxChars = MAX_PROMPT_TEXT_CHARS): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+  const sep1 = '\n\n[... middle section excerpt ...]\n\n';
+  const sep2 = '\n\n[... later section excerpt ...]\n\n';
+  const usable = maxChars - sep1.length - sep2.length;
+  const headLen = Math.floor(usable * 0.38);
+  const midLen = Math.floor(usable * 0.32);
+  const tailLen = usable - headLen - midLen;
+  const midStart = Math.max(
+    headLen,
+    Math.floor((clean.length - tailLen - headLen) / 2) + headLen - Math.floor(midLen / 2)
+  );
+  const tailStart = Math.max(midStart + midLen, clean.length - tailLen);
+  return (
+    clean.slice(0, headLen).trimEnd() +
+    sep1 +
+    clean.slice(midStart, midStart + midLen).trim() +
+    sep2 +
+    clean.slice(tailStart).trimStart()
+  ).slice(0, maxChars);
+}
+
 type ThinkingPreference = 'xhigh' | 'high' | 'medium' | 'low';
 
 interface ModelAttempt {
@@ -525,8 +548,8 @@ async function prepareMaterialInput(
         try {
           const ooxml = await extractOoxmlText(buffer, 'docx');
           extractedFromFile = ooxml.text;
-          if (!extractedFromFile && ooxml.embeddedImages?.length) {
-            for (const img of ooxml.embeddedImages) {
+          if ((!extractedFromFile || extractedFromFile.length < 400) && ooxml.embeddedImages?.length) {
+            for (const img of ooxml.embeddedImages.slice(0, 12)) {
               mediaParts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
             }
           }
@@ -555,8 +578,8 @@ async function prepareMaterialInput(
         try {
           const ooxml = await extractOoxmlText(buffer, 'pptx');
           extractedFromFile = ooxml.text;
-          if (!extractedFromFile && ooxml.embeddedImages?.length) {
-            for (const img of ooxml.embeddedImages) {
+          if ((!extractedFromFile || extractedFromFile.length < 600) && ooxml.embeddedImages?.length) {
+            for (const img of ooxml.embeddedImages.slice(0, 12)) {
               mediaParts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
             }
           }
@@ -830,19 +853,20 @@ export async function processSummarize(body: Record<string, unknown>): Promise<A
       '## 5. High-Yield Exam Takeaways & Self-Check Questions',
       '3-5 actionable revision checkpoints plus 2 quick self-test prompts with brief answers.',
       prepared.textContent
-        ? `\nStudy Material Content:\n${prepared.textContent.slice(0, MAX_PROMPT_TEXT_CHARS)}`
+        ? `\nStudy Material Content:\n${sampleBalancedPromptText(prepared.textContent, MAX_PROMPT_TEXT_CHARS)}`
         : '\nSummarize the attached study document thoroughly.',
     ]
       .filter(Boolean)
       .join('\n');
 
     const parts: GeminiContentPart[] = [...prepared.mediaParts, { text: promptText }];
+    const isHeavyPayload = prepared.mediaParts.length >= 5 || prepared.textContent.length > 50_000;
 
     const response = await generateWithRetryAndFallback(ai, {
       contents: { parts },
-      thinkingLevel: focusMode === 'brief' ? 'low' : 'high',
-      timeoutMs: 30_000,
-      maxTotalMs: 54_000,
+      thinkingLevel: focusMode === 'brief' ? 'low' : isHeavyPayload ? 'medium' : 'high',
+      timeoutMs: isHeavyPayload ? 23_000 : 28_000,
+      maxTotalMs: 46_000,
       config: {
         systemInstruction:
           'You are a top-tier university professor and academic study strategist. Deliver accurate, rigorous, deeply synthesized study guides grounded strictly in the provided material with zero fluff, filler, or vague generalities. Verify every equation, fact, and worked example internally before writing. Format formulas using plain text and Unicode math symbols (×, ÷, ≤, ≥, ≈, ≠, √, ∑, ∫, →, ⇒, x², nᵢ) instead of raw LaTeX delimiters like $$...$$ or \\frac{}{}.',
