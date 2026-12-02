@@ -183,20 +183,30 @@ type GeminiContentPart =
   | { inlineData: { mimeType: string; data: string } }
   | { fileData: { fileUri: string; mimeType: string } };
 
-type ThinkingPreference = 'high' | 'medium' | 'low';
+const MAX_PROMPT_TEXT_CHARS = 150_000;
+
+type ThinkingPreference = 'xhigh' | 'high' | 'medium' | 'low';
 
 interface ModelAttempt {
   model: string;
   thinking?: ThinkingPreference | 'none';
   delayMs: number;
   skipOnNotFound?: boolean;
+  isFinalRetry?: boolean;
 }
 
 function supportsThinkingLevel(model: string): boolean {
   return model.startsWith('gemini-4') || model.startsWith('gemini-3');
 }
 
-function toThinkingEnum(pref: ThinkingPreference): ThinkingLevel {
+function supportsXHighThinking(model: string): boolean {
+  return model === 'gemini-4-hydrogen' || model === 'gemini-4-neon';
+}
+
+function toThinkingEnum(pref: ThinkingPreference, model: string): ThinkingLevel {
+  if (pref === 'xhigh') {
+    return supportsXHighThinking(model) ? ThinkingLevel.XHIGH : ThinkingLevel.HIGH;
+  }
   if (pref === 'high') return ThinkingLevel.HIGH;
   if (pref === 'low') return ThinkingLevel.LOW;
   return ThinkingLevel.MEDIUM;
@@ -218,6 +228,12 @@ async function generateWithRetryAndFallback(
 ) {
   const customModel = process.env.GEMINI_MODEL?.trim();
   const preferredThinking: ThinkingPreference = request.thinkingLevel ?? 'medium';
+  const stepDownThinking: ThinkingPreference =
+    preferredThinking === 'xhigh'
+      ? 'high'
+      : preferredThinking === 'high'
+      ? 'medium'
+      : 'low';
 
   const attempts: ModelAttempt[] = [
     ...(customModel
@@ -226,25 +242,33 @@ async function generateWithRetryAndFallback(
     { model: PRIMARY_MODEL, thinking: preferredThinking, delayMs: 0, skipOnNotFound: true },
     {
       model: PRIMARY_MODEL,
-      thinking: preferredThinking === 'high' ? 'medium' : 'low',
-      delayMs: 650,
+      thinking: stepDownThinking,
+      delayMs: 550,
       skipOnNotFound: true,
     },
+    ...(preferredThinking === 'xhigh'
+      ? [{ model: PRIMARY_MODEL, thinking: 'medium' as const, delayMs: 450, skipOnNotFound: true }]
+      : []),
     { model: FALLBACK_MODEL, thinking: 'low', delayMs: 450, skipOnNotFound: true },
     { model: PUBLIC_API_FALLBACK_MODEL, thinking: 'none', delayMs: 450, skipOnNotFound: true },
     { model: PUBLIC_API_LITE_FALLBACK_MODEL, thinking: 'none', delayMs: 550, skipOnNotFound: true },
-    { model: PRIMARY_MODEL, thinking: 'low', delayMs: 1200, skipOnNotFound: true },
+    { model: PRIMARY_MODEL, thinking: 'low', delayMs: 1200, skipOnNotFound: true, isFinalRetry: true },
   ];
 
   let lastError: unknown;
   const unavailableModels = new Set<string>();
+  const busyModels = new Set<string>();
   const startedAt = Date.now();
-  const maxTotalMs = request.maxTotalMs ?? 52_000;
-  const baseTimeoutMs = request.timeoutMs ?? 24_000;
+  const maxTotalMs = request.maxTotalMs ?? 54_000;
+  const baseTimeoutMs =
+    request.timeoutMs ?? (preferredThinking === 'xhigh' ? 28_000 : 26_000);
 
   for (let i = 0; i < attempts.length; i++) {
     const attempt = attempts[i];
     if (attempt.skipOnNotFound && unavailableModels.has(attempt.model)) {
+      continue;
+    }
+    if (!attempt.isFinalRetry && busyModels.has(attempt.model)) {
       continue;
     }
 
@@ -269,7 +293,7 @@ async function generateWithRetryAndFallback(
     try {
       const config: Record<string, unknown> = { ...(request.config || {}) };
       if (attempt.thinking && attempt.thinking !== 'none' && supportsThinkingLevel(attempt.model)) {
-        config.thinkingConfig = { thinkingLevel: toThinkingEnum(attempt.thinking) };
+        config.thinkingConfig = { thinkingLevel: toThinkingEnum(attempt.thinking, attempt.model) };
       } else {
         delete config.thinkingConfig;
       }
@@ -325,8 +349,12 @@ async function generateWithRetryAndFallback(
         rawMsg.includes('aborted');
 
       if (isTimeout) {
-        // Move straight to next lighter/faster model without throwing prematurely
+        // Move straight to next lighter/faster thinking tier or model without marking model busy
         continue;
+      }
+
+      if (parsed.status === 503 || parsed.status === 429) {
+        busyModels.add(attempt.model);
       }
 
       if (!parsed.retryable) {
@@ -456,6 +484,7 @@ async function prepareMaterialInput(
     fileDataUrl?: string;
     fileMimeType?: string;
     fileName?: string;
+    attachmentImages?: unknown;
   }
 ): Promise<PreparedMaterial> {
   const userText = stripSyntheticPlaceholder(input.contentText || '');
@@ -463,11 +492,29 @@ async function prepareMaterialInput(
   const mediaParts: GeminiContentPart[] = [];
   let uploadedFileName: string | undefined;
 
+  if (Array.isArray(input.attachmentImages)) {
+    let totalImageChars = 0;
+    const MAX_IMAGES = 24;
+    const MAX_TOTAL_IMAGE_CHARS = 3_200_000;
+    for (const rawItem of input.attachmentImages.slice(0, MAX_IMAGES)) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const item = rawItem as { mimeType?: unknown; data?: unknown };
+      if (typeof item.mimeType !== 'string' || typeof item.data !== 'string') continue;
+      const mime = normalizeMime(item.mimeType);
+      if (!GEMINI_NATIVE_IMAGE_MIMES.has(mime)) continue;
+      const cleanData = item.data.replace(/\s+/g, '');
+      if (cleanData.length < 16 || !/^[A-Za-z0-9+/=]+$/.test(cleanData)) continue;
+      if (totalImageChars + cleanData.length > MAX_TOTAL_IMAGE_CHARS) break;
+      totalImageChars += cleanData.length;
+      mediaParts.push({ inlineData: { mimeType: mime, data: cleanData } });
+    }
+  }
+
   if (input.fileDataUrl && typeof input.fileDataUrl === 'string') {
-    const match = input.fileDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+    const match = input.fileDataUrl.match(/^data:([^,;]*)(?:;[^,]*)?;base64,([\s\S]+)$/i);
     if (match) {
       const mimeType = inferMimeType(match[1], input.fileMimeType, input.fileName);
-      const data = match[2];
+      const data = match[2].replace(/\s+/g, '');
       const lowerName = (input.fileName || '').toLowerCase();
 
       if (
@@ -726,19 +773,26 @@ export async function processSummarize(body: Record<string, unknown>): Promise<A
   let uploadedFileName: string | undefined;
   let aiClient: GoogleGenAI | null = null;
   try {
-    const { title, courseCode, contentText, fileDataUrl, fileMimeType, fileName, focusMode } = body as {
+    const { title, courseCode, contentText, fileDataUrl, fileMimeType, fileName, attachmentImages, focusMode } = body as {
       title?: string;
       courseCode?: string;
       contentText?: string;
       fileDataUrl?: string;
       fileMimeType?: string;
       fileName?: string;
+      attachmentImages?: unknown;
       focusMode?: string;
     };
 
     const ai = getGeminiClient();
     aiClient = ai;
-    const prepared = await prepareMaterialInput(ai, { contentText, fileDataUrl, fileMimeType, fileName });
+    const prepared = await prepareMaterialInput(ai, {
+      contentText,
+      fileDataUrl,
+      fileMimeType,
+      fileName,
+      attachmentImages,
+    });
     uploadedFileName = prepared.uploadedFileName;
 
     if (prepared.unsupportedReason) {
@@ -755,10 +809,10 @@ export async function processSummarize(body: Record<string, unknown>): Promise<A
 
     const modeInstruction =
       focusMode === 'exam'
-        ? 'Focus on high-yield exam mastery: include explicit formulas with variable meanings, edge-case traps, likely synthesis/essay prompts with bulleted answer outlines, and distinction tables where concepts are easily confused.'
+        ? 'Focus on high-yield exam mastery: include explicit formulas with variable meanings & units, boundary/edge-case conditions, likely synthesis/essay prompts with structured answer outlines, and side-by-side comparison tables for easily confused concepts.'
         : focusMode === 'brief'
-        ? 'Keep the summary crisp and scannable as a 2-minute rapid pre-class or pre-exam revision sheet.'
-        : 'Produce a comprehensive, university-honors level study guide that builds deep conceptual intuition as well as technical precision.';
+        ? 'Keep the summary crisp and scannable as a 2-minute rapid pre-class or pre-exam revision sheet without losing technical accuracy.'
+        : 'Produce a comprehensive, university-honors level study guide that builds deep conceptual intuition alongside rigorous technical precision, mechanisms, and worked applications.';
 
     const promptText = [
       courseCode ? `Course: ${courseCode}` : '',
@@ -766,17 +820,17 @@ export async function processSummarize(body: Record<string, unknown>): Promise<A
       modeInstruction,
       'Structure your output cleanly in Markdown with these sections:',
       '## 1. Core Overview',
-      '2-3 precise sentences framing the central thesis and why it matters in the course.',
-      '## 2. Key Concepts & Definitions',
-      'Sharp definitions, distinctions, and relationships (use Markdown tables if comparing two or more related concepts).',
+      '2-3 precise sentences framing the central thesis, scope, and how this topic connects to broader course principles.',
+      '## 2. Key Concepts, Definitions & Distinctions',
+      'Sharp definitions, governing assumptions, and relationships (use Markdown tables to contrast two or more related concepts, methods, or models).',
       '## 3. Mechanisms, Formulas & Worked Examples',
-      'Include key equations/algorithms/proof steps and at least one concrete worked example or scenario when applicable.',
+      'Explain how mechanisms/algorithms/derivations actually work step by step, define every symbol/unit in key formulas, and include at least one concrete worked numerical or applied example grounded in the material.',
       '## 4. Common Pitfalls & Exam Traps',
-      '2-4 common student errors or subtle distinctions tested on exams.',
-      '## 5. High-Yield Exam Takeaways',
-      '3-5 actionable revision checkpoints.',
+      '3-5 subtle misconceptions, invalid assumptions, or sign/unit/edge-case mistakes commonly tested in exams.',
+      '## 5. High-Yield Exam Takeaways & Self-Check Questions',
+      '3-5 actionable revision checkpoints plus 2 quick self-test prompts with brief answers.',
       prepared.textContent
-        ? `\nStudy Material Content:\n${prepared.textContent.slice(0, 65000)}`
+        ? `\nStudy Material Content:\n${prepared.textContent.slice(0, MAX_PROMPT_TEXT_CHARS)}`
         : '\nSummarize the attached study document thoroughly.',
     ]
       .filter(Boolean)
@@ -786,11 +840,12 @@ export async function processSummarize(body: Record<string, unknown>): Promise<A
 
     const response = await generateWithRetryAndFallback(ai, {
       contents: { parts },
-      thinkingLevel: focusMode === 'brief' ? 'low' : 'medium',
-      timeoutMs: 24_000,
+      thinkingLevel: focusMode === 'brief' ? 'low' : 'high',
+      timeoutMs: 30_000,
+      maxTotalMs: 54_000,
       config: {
         systemInstruction:
-          'You are a top-tier university lecturer and academic study strategist. Deliver accurate, rigorous, well-structured study guides grounded strictly in the provided material with zero fluff or vague platitudes. Format formulas using plain text and Unicode math symbols (×, ÷, ≤, ≥, ≈, ≠, √, ∑, ∫, →, ⇒, x², nᵢ) instead of raw LaTeX delimiters like $$...$$ or \\frac{}{}.',
+          'You are a top-tier university professor and academic study strategist. Deliver accurate, rigorous, deeply synthesized study guides grounded strictly in the provided material with zero fluff, filler, or vague generalities. Verify every equation, fact, and worked example internally before writing. Format formulas using plain text and Unicode math symbols (×, ÷, ≤, ≥, ≈, ≠, √, ∑, ∫, →, ⇒, x², nᵢ) instead of raw LaTeX delimiters like $$...$$ or \\frac{}{}.',
       },
     });
 
@@ -844,9 +899,14 @@ const QUIZ_SCHEMA = {
 
 function normalizeAndBalanceQuestions(
   rawList: RawQuizQuestion[],
-  limit: number
+  limit: number,
+  excludeStems: string[] = []
 ): Array<{ question: string; options: string[]; correctIndex: number; explanation: string }> {
-  const seen = new Set<string>();
+  const seen = new Set<string>(
+    excludeStems
+      .map((s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim())
+      .filter(Boolean)
+  );
   const normalized: Array<{
     question: string;
     options: string[];
@@ -902,20 +962,49 @@ export async function processQuiz(body: Record<string, unknown>): Promise<AiHand
   let uploadedFileName: string | undefined;
   let aiClient: GoogleGenAI | null = null;
   try {
-    const { title, courseCode, contentText, fileDataUrl, fileMimeType, fileName, questionCount, difficulty } = body as {
+    const {
+      title,
+      courseCode,
+      contentText,
+      fileDataUrl,
+      fileMimeType,
+      fileName,
+      attachmentImages,
+      questionCount,
+      difficulty,
+      excludeQuestions,
+      batchFocusOffset,
+    } = body as {
       title?: string;
       courseCode?: string;
       contentText?: string;
       fileDataUrl?: string;
       fileMimeType?: string;
       fileName?: string;
+      attachmentImages?: unknown;
       questionCount?: number;
       difficulty?: string;
+      excludeQuestions?: unknown;
+      batchFocusOffset?: number;
     };
+
+    const initialExcludeStems = Array.isArray(excludeQuestions)
+      ? excludeQuestions
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, 80)
+          .map((item) => item.trim().slice(0, 140))
+      : [];
+    const focusOffset = Number.isFinite(batchFocusOffset) ? Math.max(0, Math.round(Number(batchFocusOffset))) : 0;
 
     const ai = getGeminiClient();
     aiClient = ai;
-    const prepared = await prepareMaterialInput(ai, { contentText, fileDataUrl, fileMimeType, fileName });
+    const prepared = await prepareMaterialInput(ai, {
+      contentText,
+      fileDataUrl,
+      fileMimeType,
+      fileName,
+      attachmentImages,
+    });
     uploadedFileName = prepared.uploadedFileName;
 
     if (prepared.unsupportedReason) {
@@ -930,6 +1019,8 @@ export async function processQuiz(body: Record<string, unknown>): Promise<AiHand
 
     const count = Math.min(50, Math.max(3, Number(questionCount) || 5));
     const level = difficulty || 'Exam Standard';
+    const quizStartedAt = Date.now();
+    const TOTAL_QUIZ_BUDGET_MS = 52_000;
 
     const difficultyRubric =
       level === 'Challenging'
@@ -938,42 +1029,65 @@ export async function processQuiz(body: Record<string, unknown>): Promise<AiHand
         ? 'Test core definitions, conceptual intuition, cause-and-effect understanding, and clean introductory applications.'
         : 'Match authentic university midterm/final rigor: blend conceptual understanding (~35%), applied problem-solving/calculations (~40%), and error/edge-case diagnosis (~25%).';
 
-    // Split larger quizzes (>16 questions) into focused concurrent sub-batches for reliability, speed, and variety
+    // Split larger quizzes (>14 questions) into <=13-question batches and run in waves of <=3 concurrent calls
     const batchAngles = [
       'Focus on core theoretical principles, mechanisms, definitions, and conceptual misconceptions.',
-      'Focus on applied scenarios, numerical/quantitative problems, comparisons, and boundary/edge cases.',
-      'Focus on multi-step synthesis, experimental/code/proof diagnosis, and higher-order exam transfer questions.',
+      'Focus on applied scenarios, numerical/quantitative problems, and boundary/edge cases.',
+      'Focus on multi-step synthesis, experimental/code/proof diagnosis, and exam transfer questions.',
+      'Focus on comparisons, trade-offs, system/process stages, and exception conditions.',
+      'Focus on deeper implications, subtle distinctions, and non-obvious problem variations.',
     ];
 
     const batchSizes: number[] = [];
-    if (count <= 16) {
+    if (count <= 14) {
       batchSizes.push(count);
-    } else if (count <= 32) {
-      const first = Math.ceil(count / 2);
-      batchSizes.push(first, count - first);
     } else {
-      const b1 = Math.ceil(count / 3);
-      const b2 = Math.ceil((count - b1) / 2);
-      const b3 = count - b1 - b2;
-      batchSizes.push(b1, b2, b3);
+      const batchCountTotal = Math.ceil(count / 13);
+      let remaining = count;
+      for (let i = 0; i < batchCountTotal; i++) {
+        const leftBatches = batchCountTotal - i;
+        const size = Math.ceil(remaining / leftBatches);
+        batchSizes.push(size);
+        remaining -= size;
+      }
     }
 
-    const thinkingPref: ThinkingPreference = 'medium';
+    const thinkingPref: ThinkingPreference =
+      count > 14 ? 'low' : level === 'Challenging' ? 'high' : 'medium';
 
-    const runBatch = async (batchCount: number, batchIdx: number) => {
+    const runBatch = async (
+      batchCount: number,
+      batchIdx: number,
+      totalBatches: number,
+      avoidStems: string[] = initialExcludeStems
+    ) => {
       if (batchIdx > 0) {
-        await sleep(batchIdx * 220);
+        await sleep(Math.min(batchIdx, 2) * 200);
       }
 
+      const remainingBudget = TOTAL_QUIZ_BUDGET_MS - (Date.now() - quizStartedAt);
+      if (remainingBudget < 5_000) {
+        throw new Error('Quiz generation time budget reached.');
+      }
+
+      const angleIdx = (batchIdx + focusOffset) % batchAngles.length;
       const angleInstruction =
-        batchSizes.length > 1
-          ? `Batch ${batchIdx + 1} of ${batchSizes.length}: ${batchAngles[batchIdx % batchAngles.length]} Ensure completely distinct questions from other batches.`
-          : 'Cover a balanced cognitive mix of conceptual reasoning, applied problem-solving, and edge-case diagnosis.';
+        totalBatches > 1 || focusOffset > 0
+          ? `Focus area: ${batchAngles[angleIdx]} Ensure completely distinct questions from any prior batch.`
+          : 'Cover a balanced cognitive mix of conceptual reasoning (~35%), applied problem-solving/calculations (~40%), and edge-case/error diagnosis (~25%).';
 
       const explanationGuidance =
-        batchCount >= 14
-          ? 'Keep explanations crisp (2 concise sentences: why the right option holds and why the main distractor fails).'
-          : 'Write clear explanations (2-3 sentences: why the correct choice is right and why the most tempting distractor is wrong).';
+        count >= 20 || batchCount >= 10
+          ? 'Keep explanations crisp yet illuminating (1-2 concise sentences proving why the correct choice holds and what misconception the top distractor reflects).'
+          : 'Write thorough explanations (2 sentences: prove why the correct option holds and explain why the closest distractor fails).';
+
+      const avoidBlock =
+        avoidStems.length > 0
+          ? `\nDo NOT repeat or rephrase any of these already-generated questions:\n${avoidStems
+              .slice(-60)
+              .map((s, idx) => `${idx + 1}. ${s}`)
+              .join('\n')}`
+          : '';
 
       const promptText = [
         `Create exactly ${batchCount} distinct, non-overlapping multiple-choice university questions at "${level}" difficulty.`,
@@ -981,13 +1095,15 @@ export async function processQuiz(body: Record<string, unknown>): Promise<AiHand
         title ? `Topic/Source: ${title}` : '',
         difficultyRubric,
         angleInstruction,
-        'Quality rules:',
-        '- Each question must have 4 plausible, parallel options of similar specificity and length. Do NOT use "All of the above" or "None of the above".',
-        '- Exactly 1 option is unambiguously correct (zero-based correctIndex 0-3). Vary correctIndex evenly across 0, 1, 2, 3.',
+        'Quality & accuracy rules:',
+        '- Solve and verify every calculation, logical condition, sign, and unit BEFORE setting correctIndex.',
+        '- Each question must have 4 plausible, parallel options of similar specificity and length. Craft distractors from realistic student mistakes (e.g., wrong sign, inverted ratio, missing boundary condition, confused theorem)—never absurd fillers or "All/None of the above".',
+        '- Exactly 1 option is unambiguously true (zero-based correctIndex 0-3). Vary correctIndex evenly across 0, 1, 2, 3.',
         `- ${explanationGuidance}`,
-        '- Format any math using readable Unicode symbols (×, ÷, ≤, ≥, ≈, √, ∑, →, x², nᵢ) instead of raw LaTeX.',
+        '- Format any math using readable Unicode symbols (×, ÷, ≤, ≥, ≈, ≠, √, ∑, →, x², nᵢ) instead of raw LaTeX.',
+        avoidBlock,
         prepared.textContent
-          ? `\nSource Material:\n${prepared.textContent.slice(0, 65000)}`
+          ? `\nSource Material:\n${prepared.textContent.slice(0, MAX_PROMPT_TEXT_CHARS)}`
           : '\nGenerate questions directly from the attached document.',
       ]
         .filter(Boolean)
@@ -998,11 +1114,11 @@ export async function processQuiz(body: Record<string, unknown>): Promise<AiHand
       const response = await generateWithRetryAndFallback(ai, {
         contents: { parts },
         thinkingLevel: thinkingPref,
-        timeoutMs: batchCount >= 15 ? 30_000 : 24_000,
-        maxTotalMs: 50_000,
+        timeoutMs: Math.min(thinkingPref === 'high' ? 26_000 : 22_000, Math.max(8_000, remainingBudget - 1_500)),
+        maxTotalMs: Math.min(totalBatches === 1 ? 45_000 : 30_000, remainingBudget),
         config: {
           systemInstruction:
-            'You are a senior university professor writing rigorous, unambiguous exam questions. Always return valid JSON matching the schema with all requested questions and accurate correctIndex.',
+            'You are a senior university professor writing rigorous, unambiguous, calculation-verified exam questions. Double-check every numerical answer and option match before emitting JSON. Always return valid JSON matching the schema.',
           responseMimeType: 'application/json',
           responseSchema: QUIZ_SCHEMA,
         },
@@ -1014,33 +1130,95 @@ export async function processQuiz(body: Record<string, unknown>): Promise<AiHand
       }>(response.text || '{}');
     };
 
-    const settled = await Promise.allSettled(
-      batchSizes.map((size, idx) => runBatch(size, idx))
-    );
+    const collectedRaw: RawQuizQuestion[] = [];
+    const collectedTitles: string[] = [];
+    let lastRejection: unknown = null;
 
-    const fulfilled = settled
-      .filter((r): r is PromiseFulfilledResult<{ quizTitle?: string; questions?: RawQuizQuestion[] }> => r.status === 'fulfilled')
-      .map((r) => r.value);
-
-    if (fulfilled.length === 0) {
-      const firstRejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-      throw firstRejected?.reason || new Error('Quiz generation failed.');
+    // Run batches in controlled waves of up to 3 concurrent requests to avoid 429 burst failures
+    const WAVE_SIZE = 3;
+    for (let waveStart = 0; waveStart < batchSizes.length; waveStart += WAVE_SIZE) {
+      if (Date.now() - quizStartedAt > TOTAL_QUIZ_BUDGET_MS - 5_000) break;
+      const wave = batchSizes.slice(waveStart, waveStart + WAVE_SIZE);
+      const settled = await Promise.allSettled(
+        wave.map((size, offset) =>
+          runBatch(size, waveStart + offset, batchSizes.length)
+        )
+      );
+      for (const res of settled) {
+        if (res.status === 'fulfilled') {
+          if (res.value.quizTitle && res.value.quizTitle.trim()) {
+            collectedTitles.push(res.value.quizTitle.trim());
+          }
+          if (Array.isArray(res.value.questions)) {
+            collectedRaw.push(...res.value.questions);
+          }
+        } else {
+          lastRejection = res.reason;
+        }
+      }
     }
 
-    const mergedRaw = fulfilled.flatMap((res) => (Array.isArray(res.questions) ? res.questions : []));
-    const normalizedQuestions = normalizeAndBalanceQuestions(mergedRaw, count);
+    let normalizedQuestions = normalizeAndBalanceQuestions(collectedRaw, count, initialExcludeStems);
+
+    // Deficit top-up loop: if partial batches failed or duplicates reduced count below target, top up cleanly
+    let topUpRound = 0;
+    while (
+      normalizedQuestions.length < count &&
+      topUpRound < 2 &&
+      Date.now() - quizStartedAt < TOTAL_QUIZ_BUDGET_MS - 6_000
+    ) {
+      topUpRound += 1;
+      const missing = count - normalizedQuestions.length;
+      const requestSize = Math.min(12, missing + 2);
+      const avoidStems = [
+        ...initialExcludeStems,
+        ...normalizedQuestions.map((q) => q.question.slice(0, 95)),
+      ];
+
+      try {
+        if (missing <= 10) {
+          const topUpRes = await runBatch(
+            requestSize,
+            batchSizes.length + topUpRound,
+            batchSizes.length + topUpRound + 1,
+            avoidStems
+          );
+          if (Array.isArray(topUpRes.questions)) {
+            collectedRaw.push(...topUpRes.questions);
+          }
+        } else {
+          const splitA = Math.min(10, Math.ceil(missing / 2) + 1);
+          const splitB = Math.min(10, missing - splitA + 2);
+          const topSettled = await Promise.allSettled([
+            runBatch(splitA, batchSizes.length + topUpRound, batchSizes.length + 3, avoidStems),
+            runBatch(splitB, batchSizes.length + topUpRound + 1, batchSizes.length + 3, avoidStems),
+          ]);
+          for (const res of topSettled) {
+            if (res.status === 'fulfilled' && Array.isArray(res.value.questions)) {
+              collectedRaw.push(...res.value.questions);
+            } else if (res.status === 'rejected') {
+              lastRejection = res.reason;
+            }
+          }
+        }
+        normalizedQuestions = normalizeAndBalanceQuestions(collectedRaw, count, initialExcludeStems);
+      } catch (topErr) {
+        lastRejection = topErr;
+        break;
+      }
+    }
 
     if (normalizedQuestions.length === 0) {
+      if (lastRejection) {
+        throw lastRejection;
+      }
       return {
         status: 502,
         data: { error: 'Could not generate structured quiz questions from this input. Try adding more detail.' },
       };
     }
 
-    const chosenTitle =
-      fulfilled.find((f) => f.quizTitle && f.quizTitle.trim())?.quizTitle?.trim() ||
-      title ||
-      'Practice Quiz';
+    const chosenTitle = collectedTitles[0] || title || 'Practice Quiz';
 
     return {
       status: 200,
@@ -1064,19 +1242,26 @@ export async function processFlashcards(body: Record<string, unknown>): Promise<
   let uploadedFileName: string | undefined;
   let aiClient: GoogleGenAI | null = null;
   try {
-    const { title, courseCode, contentText, fileDataUrl, fileMimeType, fileName, cardCount } = body as {
+    const { title, courseCode, contentText, fileDataUrl, fileMimeType, fileName, attachmentImages, cardCount } = body as {
       title?: string;
       courseCode?: string;
       contentText?: string;
       fileDataUrl?: string;
       fileMimeType?: string;
       fileName?: string;
+      attachmentImages?: unknown;
       cardCount?: number;
     };
 
     const ai = getGeminiClient();
     aiClient = ai;
-    const prepared = await prepareMaterialInput(ai, { contentText, fileDataUrl, fileMimeType, fileName });
+    const prepared = await prepareMaterialInput(ai, {
+      contentText,
+      fileDataUrl,
+      fileMimeType,
+      fileName,
+      attachmentImages,
+    });
     uploadedFileName = prepared.uploadedFileName;
 
     if (prepared.unsupportedReason) {
@@ -1086,16 +1271,16 @@ export async function processFlashcards(body: Record<string, unknown>): Promise<
       return { status: 400, data: { error: 'Provide notes or a supported file to generate flashcards.' } };
     }
 
-    const count = Math.min(16, Math.max(4, Number(cardCount) || 8));
+    const count = Math.min(24, Math.max(4, Number(cardCount) || 8));
 
     const promptText = [
       `Generate exactly ${count} high-retention active-recall flashcards for university exam mastery.`,
       courseCode ? `Course: ${courseCode}` : '',
       title ? `Topic: ${title}` : '',
-      'Prioritize mechanisms, cause-and-effect prompts, key comparisons, formulas/conditions, and common pitfalls rather than trivial one-word definitions.',
-      'Each card needs a focused prompt on the front (1-2 sentences), a concise yet complete answer on the back, and an insightful memory cue/hint. Use readable Unicode math symbols instead of raw LaTeX.',
+      'Cover the full breadth of the material: prioritize causal mechanisms, boundary/validity conditions, key contrasts between similar concepts, "what happens if X changes?" prompts, and formulas with units—avoid shallow trivia.',
+      'Each card needs an unambiguous, focused prompt on the front (1-2 sentences), a precise yet complete answer on the back, and an insightful memory cue/hint that nudges recall without giving away the whole answer. Use readable Unicode math symbols instead of raw LaTeX.',
       prepared.textContent
-        ? `\nSource Notes:\n${prepared.textContent.slice(0, 65000)}`
+        ? `\nSource Notes:\n${prepared.textContent.slice(0, MAX_PROMPT_TEXT_CHARS)}`
         : '\nExtract flashcards from the attached document.',
     ]
       .filter(Boolean)
@@ -1105,11 +1290,12 @@ export async function processFlashcards(body: Record<string, unknown>): Promise<
 
     const response = await generateWithRetryAndFallback(ai, {
       contents: { parts },
-      thinkingLevel: 'medium',
-      timeoutMs: 26_000,
+      thinkingLevel: 'high',
+      timeoutMs: 30_000,
+      maxTotalMs: 54_000,
       config: {
         systemInstruction:
-          'You create crisp, high-retention active-recall flashcards for university students. Always return valid JSON matching the schema.',
+          'You create crisp, deep, high-retention active-recall flashcards for university honors students. Always return valid JSON matching the schema.',
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -1167,13 +1353,14 @@ export async function processExplain(body: Record<string, unknown>): Promise<AiH
   let uploadedFileName: string | undefined;
   let aiClient: GoogleGenAI | null = null;
   try {
-    const { courseCode, title, questionText, fileDataUrl, fileMimeType, fileName } = body as {
+    const { courseCode, title, questionText, fileDataUrl, fileMimeType, fileName, attachmentImages } = body as {
       courseCode?: string;
       title?: string;
       questionText?: string;
       fileDataUrl?: string;
       fileMimeType?: string;
       fileName?: string;
+      attachmentImages?: unknown;
     };
 
     const ai = getGeminiClient();
@@ -1183,6 +1370,7 @@ export async function processExplain(body: Record<string, unknown>): Promise<AiH
       fileDataUrl,
       fileMimeType,
       fileName,
+      attachmentImages,
     });
     uploadedFileName = prepared.uploadedFileName;
 
@@ -1200,16 +1388,16 @@ export async function processExplain(body: Record<string, unknown>): Promise<AiH
       courseCode ? `Course: ${courseCode}` : '',
       title ? `Past Paper: ${title}` : '',
       'Walk through this past exam question in clean Markdown using these sections:',
-      '## 1. Problem Breakdown & Core Principles',
-      'Identify what is being asked, given constraints/assumptions, and the governing theorem/concept.',
-      '## 2. Step-by-Step Worked Solution',
-      'Show every logical or mathematical step clearly with justification (handle sub-parts (a), (b), (c)... explicitly if present).',
+      '## 1. Problem Breakdown & Governing Principles',
+      'Identify exactly what is asked, given parameters/units, constraints/assumptions, and the governing theorems or principles.',
+      '## 2. Step-by-Step Worked Solution & Verification',
+      'Show every logical or mathematical step clearly with justification (handle sub-parts (a), (b), (c)... explicitly if present), verify the final answer by checking units/bounds or substituting back, and note an alternative valid method briefly if one exists.',
       '## 3. Examiner Marking Rubric Points',
-      'Bullet the exact method and final answer checkpoints that earn full marks.',
+      'Bullet the exact method, intermediate, and final answer checkpoints that earn full marks.',
       '## 4. Common Mistakes & Traps to Avoid',
       'Highlight typical errors students lose marks on for this question.',
       prepared.textContent
-        ? `\nQuestion Content:\n${prepared.textContent.slice(0, 65000)}`
+        ? `\nQuestion Content:\n${prepared.textContent.slice(0, MAX_PROMPT_TEXT_CHARS)}`
         : '\nAnalyze the attached past exam paper thoroughly.',
     ]
       .filter(Boolean)
@@ -1219,11 +1407,12 @@ export async function processExplain(body: Record<string, unknown>): Promise<AiH
 
     const response = await generateWithRetryAndFallback(ai, {
       contents: { parts },
-      thinkingLevel: 'medium',
-      timeoutMs: 24_000,
+      thinkingLevel: 'high',
+      timeoutMs: 32_000,
+      maxTotalMs: 55_000,
       config: {
         systemInstruction:
-          'You are an experienced university teaching fellow and exam grader walking a student through a past paper with rigorous clarity. Verify every calculation and logical transition before writing. Format math using plain readable text and Unicode symbols (×, ÷, ≤, ≥, ≈, ≠, √, ∑, ∫, →, ⇒, x², nᵢ) rather than raw LaTeX delimiters.',
+          'You are an experienced university teaching fellow and chief exam grader walking a student through a past paper with complete mathematical and logical rigor. Solve and double-check every step, arithmetic calculation, sign, and unit before writing. Format math using plain readable text and Unicode symbols (×, ÷, ≤, ≥, ≈, ≠, √, ∑, ∫, →, ⇒, x², nᵢ) rather than raw LaTeX delimiters.',
       },
     });
 
@@ -1258,6 +1447,7 @@ export async function processSolve(body: Record<string, unknown>): Promise<AiHan
       fileDataUrl,
       fileMimeType,
       fileName,
+      attachmentImages,
       specificQuestion,
       solveStyle,
     } = body as {
@@ -1268,6 +1458,7 @@ export async function processSolve(body: Record<string, unknown>): Promise<AiHan
       fileDataUrl?: string;
       fileMimeType?: string;
       fileName?: string;
+      attachmentImages?: unknown;
       specificQuestion?: string;
       solveStyle?: string;
     };
@@ -1294,6 +1485,7 @@ export async function processSolve(body: Record<string, unknown>): Promise<AiHan
       fileDataUrl,
       fileMimeType,
       fileName,
+      attachmentImages,
     });
     uploadedFileName = prepared.uploadedFileName;
 
@@ -1326,13 +1518,14 @@ export async function processSolve(body: Record<string, unknown>): Promise<AiHan
       safeTitle ? `Material / Past Paper: ${safeTitle}` : '',
       scopeInstruction,
       styleGuidance,
-      'Formatting rules:',
+      'Accuracy, verification & formatting rules:',
       '- Use clean Markdown headings (`## Question 1`, `### Part (a)`, etc.) and bullet lists or tables where helpful.',
-      '- For multiple-choice questions, state the correct option letter/text, prove why it is correct, and briefly note why key distractors are wrong.',
+      '- For multiple-choice questions, evaluate all options, state the correct option letter/text, prove why it is correct, and explain why key distractors are wrong.',
       '- Format all mathematics using readable plain text and Unicode symbols (×, ÷, ≤, ≥, ≈, ≠, √, ∑, ∫, →, ⇒, x², nᵢ, π, θ, Δ) instead of raw LaTeX delimiters like $$...$$ or \\frac{}{}.',
-      '- Double-check every arithmetic step, sign, unit, and code trace before writing.',
+      '- Perform an explicit Sanity Check / Verification on every solved problem (check physical/math units, substitute results back into original equations, verify boundary cases, and trace code/logic line by line) before presenting the Final Answer.',
+      '- If any sub-question depends on a blurred or missing diagram detail, state the exact missing piece honestly instead of guessing.',
       prepared.textContent
-        ? `\nUploaded Material / Questions Content:\n${prepared.textContent.slice(0, 65000)}`
+        ? `\nUploaded Material / Questions Content:\n${prepared.textContent.slice(0, MAX_PROMPT_TEXT_CHARS)}`
         : '\nRead and solve the questions directly from the attached document or image.',
     ]
       .filter(Boolean)
@@ -1342,12 +1535,12 @@ export async function processSolve(body: Record<string, unknown>): Promise<AiHan
 
     const response = await generateWithRetryAndFallback(ai, {
       contents: { parts },
-      thinkingLevel: safeStyle === 'concise' ? 'medium' : 'high',
-      timeoutMs: 32_000,
-      maxTotalMs: 56_000,
+      thinkingLevel: safeStyle === 'concise' ? 'medium' : 'xhigh',
+      timeoutMs: 28_000,
+      maxTotalMs: 55_000,
       config: {
         systemInstruction:
-          'You are an expert university lecturer, problem-solver, and chief exam marker. Solve questions from past papers, problem sets, lecture slides, and uploaded images with complete accuracy. Verify every calculation, proof, unit, and logical step before writing your final answer.',
+          'You are an expert university professor, problem-solver, and chief exam marker. Solve questions from past papers, problem sets, lecture slides, and uploaded images with complete analytical precision. Independently verify every derivation, numerical step, unit, proof transition, and edge case before writing your final answer.',
       },
     });
 
@@ -1359,6 +1552,163 @@ export async function processSolve(body: Record<string, unknown>): Promise<AiHan
     return { status: 200, data: { solution } };
   } catch (error) {
     console.error('AI solve error:', error);
+    const parsed = parseApiError(error);
+    return { status: parsed.status, data: { error: parsed.message } };
+  } finally {
+    if (uploadedFileName && aiClient) {
+      await aiClient.files.delete({ name: uploadedFileName }).catch(() => {});
+    }
+  }
+}
+
+const VALID_FOLLOWUP_MODES = new Set([
+  'summary',
+  'solve',
+  'explain',
+  'quiz-review',
+  'flashcards',
+  'general',
+]);
+
+export async function processFollowup(body: Record<string, unknown>): Promise<AiHandlerResult> {
+  let uploadedFileName: string | undefined;
+  let aiClient: GoogleGenAI | null = null;
+  try {
+    const {
+      mode,
+      courseCode,
+      title,
+      contentText,
+      fileDataUrl,
+      fileMimeType,
+      fileName,
+      attachmentImages,
+      aiOutput,
+      history,
+      question,
+    } = body as {
+      mode?: string;
+      courseCode?: string;
+      title?: string;
+      contentText?: string;
+      fileDataUrl?: string;
+      fileMimeType?: string;
+      fileName?: string;
+      attachmentImages?: unknown;
+      aiOutput?: string;
+      history?: unknown;
+      question?: string;
+    };
+
+    const safeQuestion = typeof question === 'string' ? question.trim().slice(0, 4_000) : '';
+    if (!safeQuestion) {
+      return {
+        status: 400,
+        data: { error: 'Enter a follow-up question for the AI tutor.' },
+      };
+    }
+
+    const safeMode =
+      typeof mode === 'string' && VALID_FOLLOWUP_MODES.has(mode) ? mode : 'general';
+    const safeCourse = typeof courseCode === 'string' ? courseCode.trim().slice(0, 24) : '';
+    const safeTitle = typeof title === 'string' ? title.trim().slice(0, 180) : '';
+    const safeOutput = typeof aiOutput === 'string' ? aiOutput.trim().slice(0, 45_000) : '';
+
+    const sanitizedHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    if (Array.isArray(history)) {
+      for (const entry of history.slice(-12)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const item = entry as { role?: unknown; text?: unknown };
+        const role = item.role === 'user' || item.role === 'assistant' ? item.role : null;
+        const text = typeof item.text === 'string' ? item.text.trim().slice(0, 4_000) : '';
+        if (role && text) {
+          sanitizedHistory.push({ role, text });
+        }
+      }
+    }
+
+    const ai = getGeminiClient();
+    aiClient = ai;
+    const prepared = await prepareMaterialInput(ai, {
+      contentText: typeof contentText === 'string' ? contentText : '',
+      fileDataUrl,
+      fileMimeType,
+      fileName,
+      attachmentImages,
+    });
+    uploadedFileName = prepared.uploadedFileName;
+
+    if (prepared.unsupportedReason && !safeOutput) {
+      return { status: 400, data: { error: prepared.unsupportedReason } };
+    }
+
+    const modeRoleLabel =
+      safeMode === 'solve'
+        ? 'Worked Solutions Follow-Up'
+        : safeMode === 'explain'
+        ? 'Past Question Walkthrough Follow-Up'
+        : safeMode === 'quiz-review'
+        ? 'Quiz Review & Wrong-Answer Diagnostic Coach'
+        : safeMode === 'summary'
+        ? 'Study Guide Follow-Up Tutor'
+        : safeMode === 'flashcards'
+        ? 'Active-Recall Flashcard Coach'
+        : 'Study Tutor Follow-Up';
+
+    const historyBlock =
+      sanitizedHistory.length > 0
+        ? `\nPrior Tutor Conversation:\n${sanitizedHistory
+            .map((h) => `${h.role === 'user' ? 'Student' : 'AI Tutor'}: ${h.text}`)
+            .join('\n\n')}`
+        : '';
+
+    const promptText = [
+      `Session Context: ${modeRoleLabel}`,
+      safeCourse ? `Course: ${safeCourse}` : '',
+      safeTitle ? `Topic / Document: ${safeTitle}` : '',
+      prepared.textContent
+        ? `\nOriginal Study Material / Source Text:\n${prepared.textContent.slice(0, MAX_PROMPT_TEXT_CHARS)}`
+        : '',
+      safeOutput
+        ? `\nCurrent Generated Study Output / Quiz Results Under Discussion:\n${safeOutput}`
+        : '',
+      historyBlock,
+      `\nStudent's Follow-Up Request:\n${safeQuestion}`,
+      '\nInstructions:',
+      '- Answer directly, thoroughly, and clearly in clean Markdown grounded in the source material and prior output above.',
+      '- If clarifying a solution step or missed quiz question, pinpoint the exact reasoning gap, show the corrected step-by-step derivation or logic, and explain how to avoid that trap next time.',
+      '- Format all math using readable plain text and Unicode symbols (×, ÷, ≤, ≥, ≈, ≠, √, ∑, ∫, →, ⇒, x², nᵢ) instead of raw LaTeX delimiters.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const parts: GeminiContentPart[] = [...prepared.mediaParts, { text: promptText }];
+
+    const needsDeepReasoning =
+      safeMode === 'solve' ||
+      safeMode === 'explain' ||
+      safeMode === 'quiz-review' ||
+      /\b(prove|derive|verify|calculate|solve|why|missed|mistake|alternative|step)\b/i.test(safeQuestion);
+
+    const response = await generateWithRetryAndFallback(ai, {
+      contents: { parts },
+      thinkingLevel: needsDeepReasoning ? 'high' : 'medium',
+      timeoutMs: 28_000,
+      maxTotalMs: 52_000,
+      config: {
+        systemInstruction:
+          'You are a brilliant, patient university tutor and chief exam marker continuing an interactive study session. Ground every explanation in the uploaded material and prior generated work. Verify every step, calculation, and factual claim before responding.',
+      },
+    });
+
+    const answer = (response.text || '').trim();
+    if (!answer) {
+      return { status: 502, data: { error: 'Empty response received from AI.' } };
+    }
+
+    return { status: 200, data: { answer } };
+  } catch (error) {
+    console.error('AI followup error:', error);
     const parsed = parseApiError(error);
     return { status: parsed.status, data: { error: parsed.message } };
   } finally {

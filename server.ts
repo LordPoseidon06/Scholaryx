@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import {
   processExplain,
   processFlashcards,
+  processFollowup,
   processQuiz,
   processSolve,
   processSummarize,
@@ -46,6 +47,11 @@ async function startServer() {
 
   app.post('/api/ai/solve', async (req, res) => {
     const result = await processSolve(req.body || {});
+    res.status(result.status).json(result.data);
+  });
+
+  app.post('/api/ai/followup', async (req, res) => {
+    const result = await processFollowup(req.body || {});
     res.status(result.status).json(result.data);
   });
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, onSnapshot, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { BookOpen, Bookmark, Check, Download, ExternalLink, Eye, EyeOff, MessageSquare, Plus, Search, Share2, Sparkles, Trash2, Upload, UserPlus, X } from 'lucide-react';
+import { AiFollowupChat } from '../components/AiFollowupChat';
 import { LecturerAcknowledgement } from '../components/LecturerAcknowledgement';
 import { MarkdownView } from '../components/MarkdownView';
 import { MaterialAttachmentViewer, MaterialViewerModal } from '../components/MaterialAttachmentViewer';
@@ -8,6 +9,7 @@ import { AiErrorBanner, ModalShell, SegmentedTabs } from '../components/MotionPr
 import { ShareToPeerModal } from '../components/ShareToPeerModal';
 import type { PeerProfileTarget } from '../components/PeerProfileModal';
 import { useAuth } from '../context/AuthContext';
+import { prepareAiRequestPayload } from '../lib/aiPayload';
 import { useBookmarks } from '../lib/bookmarks';
 import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { deleteFileChunks, loadAttachmentDataUrl, splitDataUrlIntoChunks, uploadFileChunks } from '../lib/fileChunks';
@@ -283,16 +285,23 @@ export function StudyMaterialsPage({
           currentUserId: user?.uid,
           authorId: mat.authorId,
         }));
+      const preparedPayload = await prepareAiRequestPayload({
+        contentText: mat.contentText,
+        fileDataUrl: attachmentUrl || undefined,
+        fileMimeType: mat.fileMimeType,
+        fileName: mat.fileName,
+      });
       const res = await fetch('/api/ai/summarize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: mat.title,
           courseCode: mat.courseCode,
-          contentText: mat.contentText,
-          fileDataUrl: attachmentUrl || undefined,
-          fileMimeType: mat.fileMimeType,
-          fileName: mat.fileName,
+          contentText: preparedPayload.contentText,
+          fileDataUrl: preparedPayload.fileDataUrl,
+          fileMimeType: preparedPayload.fileMimeType,
+          fileName: preparedPayload.fileName,
+          attachmentImages: preparedPayload.attachmentImages,
           focusMode: 'standard',
         }),
       });
@@ -1088,6 +1097,24 @@ export function StudyMaterialsPage({
                 <div className="mt-2">
                   <MarkdownView content={previewSummary} />
                 </div>
+                <AiFollowupChat
+                  mode="summary"
+                  title={selected.title}
+                  courseCode={selected.courseCode}
+                  contentText={isSyntheticUploadPlaceholder ? '' : selected.contentText}
+                  fileDataUrl={loadedFileDataUrl || selected.fileDataUrl}
+                  fileMimeType={selected.fileMimeType}
+                  fileName={selected.fileName}
+                  aiOutput={previewSummary}
+                  contextKey={`mat-summary:${selected.id}:${previewSummary.slice(0, 80)}`}
+                  heading="Ask AI Tutor About This Material"
+                  subtitle="Dig deeper into definitions, worked examples, or likely exam questions from these notes."
+                  quickPrompts={[
+                    'Explain the hardest idea simply',
+                    'Give a worked exam example',
+                    'Quiz me on 3 key concepts',
+                  ]}
+                />
               </div>
             )}
 

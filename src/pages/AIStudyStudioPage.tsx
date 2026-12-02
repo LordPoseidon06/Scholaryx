@@ -23,6 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { AiFollowupChat } from '../components/AiFollowupChat';
 import { MarkdownView } from '../components/MarkdownView';
 import { MaterialViewerModal } from '../components/MaterialAttachmentViewer';
 import { AiErrorBanner, EASE_OUT_EXPO, SegmentedTabs } from '../components/MotionPrimitives';
@@ -661,6 +662,37 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
   const currentScorePct =
     questions.length > 0 ? Math.round((correctTotal / questions.length) * 100) : 0;
 
+  const missedQuestions = quizSubmitted
+    ? questions
+        .map((q, idx) => ({ q, idx, pickedIdx: answers[idx] }))
+        .filter((entry) => entry.pickedIdx !== entry.q.correctIndex)
+    : [];
+
+  const quizReviewDigest = quizSubmitted
+    ? [
+        `Quiz: ${quizTitle || title || 'Practice Quiz'} (${difficulty})`,
+        `Score: ${correctTotal} / ${questions.length} (${currentScorePct}%)`,
+        missedQuestions.length === 0
+          ? 'The student answered every question correctly.'
+          : `Missed / Unanswered Questions (${missedQuestions.length}):\n${missedQuestions
+              .slice(0, 20)
+              .map(({ q, idx, pickedIdx }) => {
+                const pickedLabel =
+                  typeof pickedIdx === 'number' && q.options[pickedIdx]
+                    ? q.options[pickedIdx]
+                    : 'Not answered';
+                const correctLabel = q.options[q.correctIndex] || '';
+                return [
+                  `Q${idx + 1}: ${q.question}`,
+                  `- Student picked: ${pickedLabel}`,
+                  `- Correct answer: ${correctLabel}`,
+                  `- Brief explanation: ${q.explanation}`,
+                ].join('\n');
+              })
+              .join('\n\n')}`,
+      ].join('\n\n')
+    : '';
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-6 dark:border-slate-800">
@@ -978,6 +1010,7 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
                 <option value={8}>8 Flashcards</option>
                 <option value={12}>12 Flashcards</option>
                 <option value={16}>16 Flashcards</option>
+                <option value={24}>24 Flashcards</option>
               </select>
             </div>
           )}
@@ -1293,6 +1326,24 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
               ) : summaryResult ? (
                 <div className="mt-4">
                   <MarkdownView content={summaryResult} />
+                  <AiFollowupChat
+                    mode="summary"
+                    title={title}
+                    courseCode={courseCode}
+                    contentText={isSyntheticPlaceholder(contentText) ? '' : contentText}
+                    fileDataUrl={fileDataUrl}
+                    fileMimeType={fileMimeType}
+                    fileName={fileName}
+                    aiOutput={summaryResult}
+                    contextKey={`summary:${title}:${courseCode}:${summaryResult.slice(0, 80)}`}
+                    heading="Deepen Your Understanding"
+                    subtitle="Ask follow-up questions about any concept, formula, or trap in this study guide."
+                    quickPrompts={[
+                      'Explain the hardest concept more simply',
+                      'Give another worked example',
+                      'Test me verbally with 3 quick questions',
+                    ]}
+                  />
                 </div>
               ) : (
                 <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -1442,6 +1493,24 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
               ) : solveResult ? (
                 <div className="mt-4">
                   <MarkdownView content={solveResult} />
+                  <AiFollowupChat
+                    mode="solve"
+                    title={title}
+                    courseCode={courseCode}
+                    contentText={isSyntheticPlaceholder(contentText) ? '' : contentText}
+                    fileDataUrl={fileDataUrl}
+                    fileMimeType={fileMimeType}
+                    fileName={fileName}
+                    aiOutput={solveResult}
+                    contextKey={`solve:${title}:${courseCode}:${solveResult.slice(0, 80)}`}
+                    heading="Ask AI Tutor About These Solutions"
+                    subtitle="Need a step broken down further, a sanity check, or an alternative method?"
+                    quickPrompts={[
+                      'Break down the hardest step line by line',
+                      'Show an alternative way to solve this',
+                      'Give a similar practice problem with answer',
+                    ]}
+                  />
                 </div>
               ) : (
                 <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -1732,64 +1801,103 @@ export function AIStudyStudioPage({ prefill, onClearPrefill }: AIStudyStudioPage
                   Generate a quiz (up to 50 questions) from any lecture note, slide deck, or past paper—then download it, save it for later, or grade and review your answers.
                 </div>
               ) : (
-                <div className="mt-4 max-h-[75vh] space-y-6 overflow-y-auto pr-1">
-                  {questions.map((q, idx) => {
-                    const selectedIdx = answers[idx];
-                    return (
-                      <div key={idx} className="space-y-2.5 border-b border-slate-100 pb-5 last:border-b-0 dark:border-slate-800">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          <span className="mr-2 font-mono text-xs text-slate-500 tabular-nums">
-                            {String(idx + 1).padStart(2, '0')}.
-                          </span>
-                          {q.question}
-                        </p>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          {q.options.map((opt, optIdx) => {
-                            const isPicked = selectedIdx === optIdx;
-                            const isCorrect = q.correctIndex === optIdx;
-                            let stateCls =
-                              'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800';
-                            if (quizSubmitted) {
-                              if (isCorrect) {
-                                stateCls =
-                                  'border-emerald-500 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200';
-                              } else if (isPicked && !isCorrect) {
-                                stateCls =
-                                  'border-red-400 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200';
-                              }
-                            } else if (isPicked) {
-                              stateCls =
-                                'border-blue-600 bg-blue-50 text-blue-900 dark:border-blue-500 dark:bg-blue-950/40 dark:text-blue-200';
-                            }
-
-                            return (
-                              <button
-                                key={optIdx}
-                                type="button"
-                                disabled={quizSubmitted}
-                                onClick={() => setAnswers((prev) => ({ ...prev, [idx]: optIdx }))}
-                                className={`flex items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-left text-xs font-medium transition-colors ${stateCls}`}
-                              >
-                                <span>{opt}</span>
-                                {quizSubmitted && isCorrect && (
-                                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                                )}
-                                {quizSubmitted && isPicked && !isCorrect && (
-                                  <XCircle className="h-4 w-4 shrink-0 text-red-600" />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {quizSubmitted && (
-                          <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                            Explanation: {q.explanation}
+                <>
+                  <div className="mt-4 max-h-[75vh] space-y-6 overflow-y-auto pr-1">
+                    {questions.map((q, idx) => {
+                      const selectedIdx = answers[idx];
+                      return (
+                        <div key={idx} className="space-y-2.5 border-b border-slate-100 pb-5 last:border-b-0 dark:border-slate-800">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            <span className="mr-2 font-mono text-xs text-slate-500 tabular-nums">
+                              {String(idx + 1).padStart(2, '0')}.
+                            </span>
+                            {q.question}
                           </p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {q.options.map((opt, optIdx) => {
+                              const isPicked = selectedIdx === optIdx;
+                              const isCorrect = q.correctIndex === optIdx;
+                              let stateCls =
+                                'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800';
+                              if (quizSubmitted) {
+                                if (isCorrect) {
+                                  stateCls =
+                                    'border-emerald-500 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200';
+                                } else if (isPicked && !isCorrect) {
+                                  stateCls =
+                                    'border-red-400 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200';
+                                }
+                              } else if (isPicked) {
+                                stateCls =
+                                  'border-blue-600 bg-blue-50 text-blue-900 dark:border-blue-500 dark:bg-blue-950/40 dark:text-blue-200';
+                              }
+
+                              return (
+                                <button
+                                  key={optIdx}
+                                  type="button"
+                                  disabled={quizSubmitted}
+                                  onClick={() => setAnswers((prev) => ({ ...prev, [idx]: optIdx }))}
+                                  className={`flex items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-left text-xs font-medium transition-colors ${stateCls}`}
+                                >
+                                  <span>{opt}</span>
+                                  {quizSubmitted && isCorrect && (
+                                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                                  )}
+                                  {quizSubmitted && isPicked && !isCorrect && (
+                                    <XCircle className="h-4 w-4 shrink-0 text-red-600" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {quizSubmitted && (
+                            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                              Explanation: {q.explanation}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {quizSubmitted && (
+                    <AiFollowupChat
+                      mode="quiz-review"
+                      title={quizTitle || title}
+                      courseCode={courseCode}
+                      contentText={isSyntheticPlaceholder(contentText) ? '' : contentText}
+                      fileDataUrl={fileDataUrl}
+                      fileMimeType={fileMimeType}
+                      fileName={fileName}
+                      aiOutput={quizReviewDigest}
+                      contextKey={`quiz-review:${quizTitle}:${questions.length}:${correctTotal}:${missedQuestions.length}`}
+                      heading={
+                        missedQuestions.length > 0
+                          ? `AI Quiz Coach · Diagnose Your ${missedQuestions.length} Missed Question${missedQuestions.length === 1 ? '' : 's'}`
+                          : 'AI Quiz Coach · Perfect Score Follow-Up'
+                      }
+                      subtitle={
+                        missedQuestions.length > 0
+                          ? 'Get targeted coaching on why your chosen options missed the mark and how to master those concepts.'
+                          : 'Challenge yourself with harder follow-up drills or edge-case questions.'
+                      }
+                      placeholder="Ask about any question number (e.g. 'Why was B wrong on Question 4?')..."
+                      quickPrompts={
+                        missedQuestions.length > 0
+                          ? [
+                              'Diagnose every question I missed and why',
+                              'What core concept pattern am I missing?',
+                              'Give 2 targeted drill questions on my weak spots',
+                            ]
+                          : [
+                              'Give me 3 harder honors-level challenge questions',
+                              'Summarize the subtle traps in this topic',
+                            ]
+                      }
+                    />
+                  )}
+                </>
               )}
             </>
           )}

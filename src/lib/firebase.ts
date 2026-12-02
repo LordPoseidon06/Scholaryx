@@ -15,12 +15,17 @@ const app = initializeApp(firebaseConfig);
 
 function createDb(): Firestore {
   try {
+    const hasIndexedDb = typeof window !== 'undefined' && 'indexedDB' in window && Boolean(window.indexedDB);
+    if (!hasIndexedDb) {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
+    const hasBroadcastChannel = typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function';
     return initializeFirestore(
       app,
       {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: hasBroadcastChannel
+          ? persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+          : persistentLocalCache({}),
       },
       firebaseConfig.firestoreDatabaseId
     );

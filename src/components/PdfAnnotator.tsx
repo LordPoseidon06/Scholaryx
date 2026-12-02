@@ -22,16 +22,17 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { PDFDocumentProxy } from 'pdfjs-dist';
+import {
+  dataUrlToPdfBytes,
+  pdfjsLib,
+  type PDFDocumentLoadingTask,
+  type PDFDocumentProxy,
+} from '../lib/pdfjsClient';
 import { useAuth } from '../context/AuthContext';
 import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { clampString, formatTimestamp, getTimestampMillis } from '../lib/utils';
 import type { AnnotationColor, HighlightRect, MaterialAnnotation } from '../types';
 import { SegmentedTabs } from './MotionPrimitives';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 type ToolMode = 'select' | 'highlight' | 'note';
 
@@ -101,26 +102,7 @@ const COLOR_STYLES: Record<
 };
 
 function dataUrlToUint8Array(dataUrl: string): Uint8Array {
-  const commaIdx = dataUrl.indexOf(',');
-  if (commaIdx === -1) {
-    throw new Error('Invalid PDF data URL.');
-  }
-  const meta = dataUrl.slice(0, commaIdx);
-  const payload = dataUrl.slice(commaIdx + 1);
-  if (meta.includes(';base64')) {
-    const binary = window.atob(payload);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-  }
-  const decoded = decodeURIComponent(payload);
-  const bytes = new Uint8Array(decoded.length);
-  for (let i = 0; i < decoded.length; i++) {
-    bytes[i] = decoded.charCodeAt(i);
-  }
-  return bytes;
+  return dataUrlToPdfBytes(dataUrl);
 }
 
 function mergeLineRects(rawRects: HighlightRect[]): HighlightRect[] {
@@ -661,7 +643,7 @@ export function PdfAnnotator({ dataUrl, materialId, fileName, readOnly = false, 
   // Load PDF document via pdfjs-dist
   useEffect(() => {
     let cancelled = false;
-    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+    let loadingTask: PDFDocumentLoadingTask | null = null;
     setLoadingPdf(true);
     setPdfError(null);
     setPdfDoc(null);

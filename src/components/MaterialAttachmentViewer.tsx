@@ -18,7 +18,10 @@ import { extractMaterialForPreview, type ClientMaterialPreview } from '../lib/cl
 import { formatFileSize } from '../lib/utils';
 import { MarkdownView } from './MarkdownView';
 import { ModalShell } from './MotionPrimitives';
-import { PdfAnnotator } from './PdfAnnotator';
+
+const PdfAnnotator = React.lazy(() =>
+  import('./PdfAnnotator').then((mod) => ({ default: mod.PdfAnnotator }))
+);
 
 interface MaterialAttachmentViewerProps {
   dataUrl?: string;
@@ -227,13 +230,21 @@ export function MaterialAttachmentViewer({
             </button>
           </div>
         )}
-        <PdfAnnotator
-          dataUrl={dataUrl}
-          materialId={materialId || `preview_${fileName || 'doc'}`}
-          fileName={fileName}
-          readOnly={readOnlyPdf || !materialId}
-          fullHeight={fullHeight}
-        />
+        <React.Suspense
+          fallback={
+            <div className="flex min-h-[260px] items-center justify-center rounded-xl border border-slate-200 bg-slate-50 p-6 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+              Loading interactive PDF reader...
+            </div>
+          }
+        >
+          <PdfAnnotator
+            dataUrl={dataUrl}
+            materialId={materialId || `preview_${fileName || 'doc'}`}
+            fileName={fileName}
+            readOnly={readOnlyPdf || !materialId}
+            fullHeight={fullHeight}
+          />
+        </React.Suspense>
       </div>
     );
   }

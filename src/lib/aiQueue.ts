@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GeneratedFlashcard, GeneratedQuizQuestion } from '../types';
+import { prepareAiRequestPayload } from './aiPayload';
 import { classifyAiError, parseAiResponse } from './utils';
 
 export type AiStudioMode = 'summary' | 'solve' | 'quiz' | 'flashcards';
@@ -127,6 +128,13 @@ async function executeAiStudioJob(
     );
   }
 
+  const preparedPayload = await prepareAiRequestPayload({
+    contentText: payload.contentText,
+    fileDataUrl: payload.fileDataUrl,
+    fileMimeType: payload.fileMimeType,
+    fileName: payload.fileName,
+  });
+
   if (mode === 'summary') {
     const res = await fetch('/api/ai/summarize', {
       method: 'POST',
@@ -135,10 +143,11 @@ async function executeAiStudioJob(
       body: JSON.stringify({
         title: payload.title,
         courseCode: payload.courseCode,
-        contentText: payload.contentText,
-        fileDataUrl: payload.fileDataUrl,
-        fileMimeType: payload.fileMimeType,
-        fileName: payload.fileName,
+        contentText: preparedPayload.contentText,
+        fileDataUrl: preparedPayload.fileDataUrl,
+        fileMimeType: preparedPayload.fileMimeType,
+        fileName: preparedPayload.fileName,
+        attachmentImages: preparedPayload.attachmentImages,
         focusMode: payload.focusMode || 'standard',
       }),
     });
@@ -155,10 +164,11 @@ async function executeAiStudioJob(
       body: JSON.stringify({
         title: payload.title,
         courseCode: payload.courseCode,
-        contentText: payload.contentText,
-        fileDataUrl: payload.fileDataUrl,
-        fileMimeType: payload.fileMimeType,
-        fileName: payload.fileName,
+        contentText: preparedPayload.contentText,
+        fileDataUrl: preparedPayload.fileDataUrl,
+        fileMimeType: preparedPayload.fileMimeType,
+        fileName: preparedPayload.fileName,
+        attachmentImages: preparedPayload.attachmentImages,
         specificQuestion: payload.specificQuestion || '',
         solveStyle: payload.solveStyle || 'step-by-step',
       }),
@@ -169,34 +179,98 @@ async function executeAiStudioJob(
   }
 
   if (mode === 'quiz') {
-    const res = await fetch('/api/ai/quiz', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      body: JSON.stringify({
-        title: payload.title,
-        courseCode: payload.courseCode,
-        contentText: payload.contentText,
-        fileDataUrl: payload.fileDataUrl,
-        fileMimeType: payload.fileMimeType,
-        fileName: payload.fileName,
-        questionCount: payload.questionCount || 10,
-        difficulty: payload.difficulty || 'Exam Standard',
-      }),
-    });
-    const data = await parseAiResponse<{
-      quizTitle?: string;
-      questions?: GeneratedQuizQuestion[];
-    }>(res, 'Quiz generation failed.');
-    if (!data.questions || data.questions.length === 0) {
+    const targetCount = Math.min(50, Math.max(3, Number(payload.questionCount) || 10));
+    const collected: GeneratedQuizQuestion[] = [];
+    const seenStems = new Set<string>();
+    let resolvedQuizTitle = payload.title || 'Practice Quiz';
+    let lastChunkError: unknown = null;
+
+    const addUniqueQuestions = (incoming: GeneratedQuizQuestion[]) => {
+      for (const q of incoming) {
+        if (!q || !q.question || !Array.isArray(q.options) || q.options.length < 2) continue;
+        const stemKey = q.question.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        if (!stemKey || seenStems.has(stemKey)) continue;
+        seenStems.add(stemKey);
+        collected.push(q);
+        if (collected.length >= targetCount) break;
+      }
+    };
+
+    const fetchQuizChunk = async (chunkCount: number, focusOffset: number) => {
+      const res = await fetch('/api/ai/quiz', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          title: payload.title,
+          courseCode: payload.courseCode,
+          contentText: preparedPayload.contentText,
+          fileDataUrl: preparedPayload.fileDataUrl,
+          fileMimeType: preparedPayload.fileMimeType,
+          fileName: preparedPayload.fileName,
+          attachmentImages: preparedPayload.attachmentImages,
+          questionCount: chunkCount,
+          difficulty: payload.difficulty || 'Exam Standard',
+          excludeQuestions: collected.map((q) => q.question.slice(0, 120)).slice(-70),
+          batchFocusOffset: focusOffset,
+        }),
+      });
+      const data = await parseAiResponse<{
+        quizTitle?: string;
+        questions?: GeneratedQuizQuestion[];
+      }>(res, 'Quiz generation failed.');
+      if (data.quizTitle && (!resolvedQuizTitle || resolvedQuizTitle === (payload.title || 'Practice Quiz'))) {
+        resolvedQuizTitle = data.quizTitle;
+      }
+      return Array.isArray(data.questions) ? data.questions : [];
+    };
+
+    if (targetCount <= 14) {
+      const chunkQuestions = await fetchQuizChunk(targetCount, 0);
+      addUniqueQuestions(chunkQuestions);
+    } else {
+      // Request in reliable <=12-question chunks across up to 6 rounds so every 20/30/40/50-question quiz reaches full count without hitting Vercel's 60s limit
+      let round = 0;
+      while (collected.length < targetCount && round < 6) {
+        if (signal.aborted) break;
+        const remaining = targetCount - collected.length;
+        if (round === 0 && remaining >= 24) {
+          const [r1, r2] = await Promise.allSettled([
+            fetchQuizChunk(12, 0),
+            fetchQuizChunk(12, 1),
+          ]);
+          if (r1.status === 'fulfilled') addUniqueQuestions(r1.value);
+          else lastChunkError = r1.reason;
+          if (r2.status === 'fulfilled') addUniqueQuestions(r2.value);
+          else lastChunkError = r2.reason;
+          round += 2;
+          continue;
+        }
+
+        const nextSize = Math.min(13, remaining + (remaining > 4 ? 1 : 0));
+        try {
+          const chunkQuestions = await fetchQuizChunk(nextSize, round);
+          addUniqueQuestions(chunkQuestions);
+          if (chunkQuestions.length === 0 && collected.length === 0) break;
+        } catch (chunkErr) {
+          lastChunkError = chunkErr;
+          if (collected.length === 0) throw chunkErr;
+        }
+        round += 1;
+      }
+    }
+
+    if (collected.length === 0) {
+      if (lastChunkError) throw lastChunkError;
       throw new Error(
         'Could not build quiz questions from this input. Try adding more detailed notes.'
       );
     }
+
     return {
       mode: 'quiz',
-      quizTitle: data.quizTitle || payload.title || 'Practice Quiz',
-      questions: data.questions,
+      quizTitle: resolvedQuizTitle || payload.title || 'Practice Quiz',
+      questions: collected.slice(0, targetCount),
     };
   }
 
@@ -207,10 +281,11 @@ async function executeAiStudioJob(
     body: JSON.stringify({
       title: payload.title,
       courseCode: payload.courseCode,
-      contentText: payload.contentText,
-      fileDataUrl: payload.fileDataUrl,
-      fileMimeType: payload.fileMimeType,
-      fileName: payload.fileName,
+      contentText: preparedPayload.contentText,
+      fileDataUrl: preparedPayload.fileDataUrl,
+      fileMimeType: preparedPayload.fileMimeType,
+      fileName: preparedPayload.fileName,
+      attachmentImages: preparedPayload.attachmentImages,
       cardCount: payload.cardCount || 8,
     }),
   });

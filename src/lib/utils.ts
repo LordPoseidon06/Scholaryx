@@ -425,7 +425,7 @@ export async function parseAiResponse<T>(res: Response, fallbackMessage: string)
 
   if (res.status === 413) {
     throw new AiHttpError(
-      'This attachment exceeds the 4.5 MB serverless request limit. Paste key text excerpts or use a smaller PDF/image (under 3 MB).',
+      'The processed attachment exceeded the 4.5 MB server request limit. Try splitting very long scanned documents or pasting key text excerpts.',
       { status: 413, retryable: false }
     );
   }

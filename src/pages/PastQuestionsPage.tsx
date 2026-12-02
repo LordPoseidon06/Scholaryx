@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, onSnapshot, orderBy, query, serverTimestamp, where } from 'firebase/firestore';
 import { Bookmark, Check, Download, Eye, EyeOff, FileText, MessageSquare, Plus, Search, Share2, Sparkles, Trash2, Upload, UserPlus, X } from 'lucide-react';
+import { AiFollowupChat } from '../components/AiFollowupChat';
 import { LecturerAcknowledgement } from '../components/LecturerAcknowledgement';
 import { MarkdownView } from '../components/MarkdownView';
 import { MaterialAttachmentViewer, MaterialViewerModal } from '../components/MaterialAttachmentViewer';
@@ -8,6 +9,7 @@ import { AiErrorBanner, ModalShell, SegmentedTabs } from '../components/MotionPr
 import { ShareToPeerModal } from '../components/ShareToPeerModal';
 import type { PeerProfileTarget } from '../components/PeerProfileModal';
 import { useAuth } from '../context/AuthContext';
+import { prepareAiRequestPayload } from '../lib/aiPayload';
 import { useBookmarks } from '../lib/bookmarks';
 import { db, handleFirestoreError, handleSnapshotError, OperationType } from '../lib/firebase';
 import { deleteFileChunks, loadAttachmentDataUrl, splitDataUrlIntoChunks, uploadFileChunks } from '../lib/fileChunks';
@@ -302,16 +304,23 @@ export function PastQuestionsPage({
           currentUserId: user?.uid,
           authorId: pq.authorId,
         }));
+      const preparedPayload = await prepareAiRequestPayload({
+        contentText: pq.questionText,
+        fileDataUrl: attachmentUrl || undefined,
+        fileMimeType: pq.fileMimeType,
+        fileName: pq.fileName,
+      });
       const res = await fetch('/api/ai/explain', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           courseCode: pq.courseCode,
           title: pq.title,
-          questionText: pq.questionText,
-          fileDataUrl: attachmentUrl || undefined,
-          fileMimeType: pq.fileMimeType,
-          fileName: pq.fileName,
+          questionText: preparedPayload.contentText,
+          fileDataUrl: preparedPayload.fileDataUrl,
+          fileMimeType: preparedPayload.fileMimeType,
+          fileName: preparedPayload.fileName,
+          attachmentImages: preparedPayload.attachmentImages,
         }),
       });
       const data = await parseAiResponse<{ explanation?: string }>(
@@ -1154,6 +1163,24 @@ export function PastQuestionsPage({
                 <div className="mt-2">
                   <MarkdownView content={aiExplanation} />
                 </div>
+                <AiFollowupChat
+                  mode="explain"
+                  title={selected.title}
+                  courseCode={selected.courseCode}
+                  contentText={isSyntheticAttachmentText ? '' : selected.questionText}
+                  fileDataUrl={loadedFileDataUrl || selected.fileDataUrl}
+                  fileMimeType={selected.fileMimeType}
+                  fileName={selected.fileName}
+                  aiOutput={aiExplanation}
+                  contextKey={`pq-explain:${selected.id}:${aiExplanation.slice(0, 80)}`}
+                  heading="Ask AI Tutor About This Past Question"
+                  subtitle="Clarify any step, marking point, or alternative approach for this paper."
+                  quickPrompts={[
+                    'Simplify the hardest step',
+                    'Show an alternative solution method',
+                    'Give a similar practice variation',
+                  ]}
+                />
               </div>
             )}
 

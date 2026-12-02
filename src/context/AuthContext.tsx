@@ -92,6 +92,10 @@ function formatAuthError(err: unknown): string {
       return 'Email/Password sign-in is not enabled yet in Firebase Authentication. Enable the Email/Password provider in Firebase Console (Authentication -> Sign-in method).';
     case 'auth/popup-closed-by-user':
       return 'Google sign-in popup was closed before completing.';
+    case 'auth/popup-blocked':
+      return 'Sign-in popup was blocked by your browser. Allow popups in browser settings or sign in with your email and password.';
+    case 'auth/web-storage-unsupported':
+      return 'Browser storage is disabled (such as strict Private Browsing). Enable cookies/website data or open in standard Safari.';
     case 'auth/account-exists-with-different-credential':
       return 'An account already exists for this email with a different sign-in method. Sign in with your original method.';
     case 'auth/network-request-failed':
@@ -136,8 +140,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('scholaris_theme');
-    return saved === 'dark' ? 'dark' : 'light';
+    try {
+      const saved = typeof window !== 'undefined' ? window.localStorage.getItem('scholaris_theme') : null;
+      return saved === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
   });
 
   const unsubProfileRef = useRef<(() => void) | undefined>(undefined);
@@ -148,7 +156,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
-    localStorage.setItem('scholaris_theme', theme);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('scholaris_theme', theme);
+      }
+    } catch {
+      // Ignore storage errors in Private Browsing or restricted iOS WebViews
+    }
   }, [theme]);
 
   const toggleTheme = () => {

@@ -131,12 +131,16 @@ function getResolvedTimestampMillis(ts: unknown): number {
 }
 
 function getBrowserPermissionState(): BrowserNotificationPermission {
-  if (typeof window === 'undefined' || !('Notification' in window)) {
+  try {
+    if (typeof window === 'undefined' || !('Notification' in window) || !window.Notification) {
+      return 'unsupported';
+    }
+    const p = window.Notification.permission;
+    if (p === 'granted' || p === 'denied' || p === 'default') return p;
+    return 'default';
+  } catch {
     return 'unsupported';
   }
-  const p = window.Notification.permission;
-  if (p === 'granted' || p === 'denied' || p === 'default') return p;
-  return 'default';
 }
 
 function parseEventDateTime(dateStr: string, timeStr?: string): Date | null {
